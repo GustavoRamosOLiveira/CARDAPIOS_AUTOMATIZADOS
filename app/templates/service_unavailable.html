@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Serviço temporariamente indisponível{% endblock %}
+{% block content %}
+<section class="panel narrow">
+  <h1>Serviço temporariamente indisponível</h1>
+  {% if blocked_panel %}
+    <p>O acesso ao painel deste restaurante está temporariamente suspenso. Entre em contato com o administrador da plataforma.</p>
+  {% else %}
+    <p>Este cardápio está temporariamente indisponível. Entre em contato diretamente com o restaurante.</p>
+  {% endif %}
+</section>
+{% endblock %}

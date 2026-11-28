@@ -30,6 +30,11 @@ def home():
 @bp.get("/<slug>")
 def public_menu(slug):
     restaurant = Restaurant.query.filter_by(slug=slug).first_or_404()
+    if restaurant.access_override == "blocked":
+        return render_template(
+            "service_unavailable.html",
+            blocked_panel=False,
+        ), 503
     if not can_access_menu(restaurant):
         abort(404)
     categories = Category.query.filter_by(restaurant_id=restaurant.id, is_active=True).order_by(Category.sort_order).all()

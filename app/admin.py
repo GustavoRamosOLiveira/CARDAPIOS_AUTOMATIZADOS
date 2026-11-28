@@ -1,6 +1,7 @@
 import json
 import re
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 from .extensions import db
 from .models import (
@@ -18,6 +19,99 @@ from .permissions import can_access_menu, is_trial_active, require_superadmin
 from .seed import slugify
 
 bp = Blueprint("admin", __name__)
+ADMIN_TIMEZONE = ZoneInfo("America/Sao_Paulo")
+
+
+def _today_local():
+    return datetime.now(ADMIN_TIMEZONE).date()
+
+
+def _subscription_status(due_date, today):
+    if due_date is None:
+        return "Sem vencimento definido", None
+    days_left = (due_date - today).days
+    if days_left < 0:
+        return f"Vencida há {abs(days_left)} dia(s)", "overdue"
+    if days_left == 0:
+        return "Vence hoje", "today"
+    if days_left <= 3:
+        return f"Vence em {days_left} dia(s)", "three_days"
+    if days_left <= 7:
+        return f"Vence em {days_left} dia(s)", "seven_days"
+    return "Em dia", None
+
+
+def _subscription_dashboard_data(restaurants):
+    today = _today_local()
+    due_status = {}
+    access_status = {}
+    warning_groups = {
+        "overdue": {"label": "Vencidos", "restaurants": []},
+        "today": {"label": "Vencem hoje", "restaurants": []},
+        "three_days": {"label": "Vencem em até 3 dias", "restaurants": []},
+        "seven_days": {"label": "Vencem em até 7 dias", "restaurants": []},
+    }
+    for restaurant in restaurants:
+        status, warning_key = _subscription_status(restaurant.subscription_due_date, today)
+        due_status[restaurant.id] = status
+        if warning_key:
+            warning_groups[warning_key]["restaurants"].append(restaurant)
+        if restaurant.access_override == "blocked":
+            access_status[restaurant.id] = {"label": "Bloqueado", "kind": "blocked"}
+        elif not restaurant.is_active:
+            access_status[restaurant.id] = {"label": "Desativado", "kind": "blocked"}
+        elif can_access_menu(restaurant):
+            access_status[restaurant.id] = {"label": "Ativo", "kind": "active"}
+        else:
+            access_status[restaurant.id] = {
+                "label": "Sem acesso confirmado",
+                "kind": "pending",
+            }
+
+    history_records = AuditLog.query.filter(
+        AuditLog.action.in_((
+            "restaurant.subscription_due_date.updated",
+            "restaurant.access.blocked",
+            "restaurant.access.unblocked",
+        )),
+    ).order_by(AuditLog.created_at.desc()).limit(50).all()
+    restaurant_names = {str(item.id): item.name for item in restaurants}
+    history = []
+    for record in history_records:
+        details = json.loads(record.details_json or "{}")
+        if record.action == "restaurant.subscription_due_date.updated":
+            action_label = "Vencimento atualizado"
+            previous = details.get("previous_due_date") or "sem data"
+            current = details.get("due_date") or "sem data"
+            description = f"{previous} → {current}"
+        elif record.action == "restaurant.access.blocked":
+            action_label = "Restaurante bloqueado"
+            description = details.get("reason") or "Sem motivo informado"
+        else:
+            action_label = "Restaurante desbloqueado"
+            description = "Acesso restaurado"
+        history.append({
+            "record": record,
+            "restaurant_name": restaurant_names.get(
+                record.target_id,
+                f"Restaurante #{record.target_id}",
+            ),
+            "action_label": action_label,
+            "description": description,
+            "created_at": (
+                record.created_at.replace(tzinfo=timezone.utc)
+                if record.created_at.tzinfo is None else record.created_at
+            ).astimezone(ADMIN_TIMEZONE).strftime("%d/%m/%Y %H:%M"),
+        })
+    return (
+        due_status,
+        access_status,
+        [
+            group for group in warning_groups.values()
+            if group["restaurants"]
+        ],
+        history,
+    )
 
 
 def audit(action, target_type, target_id, details=None):
@@ -44,6 +138,9 @@ def dashboard():
         ),
     )
     access = {restaurant.id: can_access_menu(restaurant) for restaurant in restaurants}
+    due_status, access_status, due_warnings, subscription_history = (
+        _subscription_dashboard_data(restaurants)
+    )
     counts = {
         "partners": Restaurant.query.count(),
         "active": Restaurant.query.filter_by(is_active=True).count(),
@@ -56,7 +153,9 @@ def dashboard():
     }
     return render_template("admin.html", restaurants=restaurants, plans=plans,
                            counts=counts, menu_access=access,
-                           trial_access={restaurant.id: is_trial_active(restaurant) for restaurant in restaurants})
+                           trial_access={restaurant.id: is_trial_active(restaurant) for restaurant in restaurants},
+                           due_status=due_status, access_status=access_status,
+                           due_warnings=due_warnings, subscription_history=subscription_history)
 
 
 @bp.post("/restaurantes")
@@ -100,7 +199,7 @@ def update_restaurant(restaurant_id):
     restaurant = db.get_or_404(Restaurant, restaurant_id)
     plan = Plan.query.filter_by(slug=request.form.get("plan"), is_active=True).first()
     override = request.form.get("access_override", "")
-    if not plan or override not in ("", "free", "blocked"):
+    if not plan or override not in ("", "free"):
         abort(400)
     name = request.form.get("name", "").strip()
     slug = slugify(request.form.get("slug", "") or name)[:80]
@@ -121,8 +220,9 @@ def update_restaurant(restaurant_id):
     restaurant.slug = slug
     restaurant.phone = phone
     restaurant.plan_id = plan.id
-    restaurant.access_override = override or None
-    restaurant.courtesy = override == "free"
+    if restaurant.access_override != "blocked":
+        restaurant.access_override = override or None
+        restaurant.courtesy = override == "free"
     restaurant.is_active = request.form.get("is_active") == "yes"
     audit("restaurant.updated", "restaurant", restaurant.id, {
         "name": name, "slug": slug, "plan": plan.slug,
@@ -130,6 +230,94 @@ def update_restaurant(restaurant_id):
     })
     db.session.commit()
     flash("Restaurante atualizado.", "success")
+    return redirect(url_for("admin.dashboard"))
+
+
+@bp.post("/restaurantes/<int:restaurant_id>/vencimento")
+@require_superadmin
+def update_subscription_due_date(restaurant_id):
+    restaurant = db.get_or_404(Restaurant, restaurant_id)
+    raw_due_date = request.form.get("subscription_due_date", "").strip()
+    try:
+        due_date = date.fromisoformat(raw_due_date) if raw_due_date else None
+    except ValueError:
+        abort(400, description="Informe uma data de vencimento válida.")
+    if due_date != restaurant.subscription_due_date:
+        previous_date = (
+            restaurant.subscription_due_date.isoformat()
+            if restaurant.subscription_due_date else None
+        )
+        restaurant.subscription_due_date = due_date
+        audit("restaurant.subscription_due_date.updated", "restaurant", restaurant.id, {
+            "previous_due_date": previous_date,
+            "due_date": due_date.isoformat() if due_date else None,
+        })
+        db.session.commit()
+        flash("Data de vencimento atualizada.", "success")
+    else:
+        flash("A data de vencimento não foi alterada.", "info")
+    return redirect(url_for("admin.dashboard"))
+
+
+@bp.post("/restaurantes/<int:restaurant_id>/bloquear")
+@require_superadmin
+def block_restaurant(restaurant_id):
+    restaurant = db.get_or_404(Restaurant, restaurant_id)
+    reason = request.form.get("reason", "").strip()
+    if len(reason) > 500:
+        abort(400, description="O motivo pode ter no máximo 500 caracteres.")
+    if not restaurant.is_active:
+        flash("O restaurante está desativado; seu acesso já está indisponível.", "info")
+        return redirect(url_for("admin.dashboard"))
+    if restaurant.access_override == "blocked":
+        flash("O restaurante já está bloqueado.", "info")
+        return redirect(url_for("admin.dashboard"))
+
+    previous_override = restaurant.access_override
+    previous_courtesy = restaurant.courtesy
+    restaurant.access_override = "blocked"
+    details = {
+        "previous_access_override": previous_override,
+        "previous_courtesy": previous_courtesy,
+    }
+    if reason:
+        details["reason"] = reason
+    audit("restaurant.access.blocked", "restaurant", restaurant.id, details)
+    db.session.commit()
+    flash("Restaurante bloqueado. Nenhum dado foi removido.", "success")
+    return redirect(url_for("admin.dashboard"))
+
+
+@bp.post("/restaurantes/<int:restaurant_id>/desbloquear")
+@require_superadmin
+def unblock_restaurant(restaurant_id):
+    restaurant = db.get_or_404(Restaurant, restaurant_id)
+    if restaurant.access_override != "blocked":
+        flash("O restaurante não está bloqueado manualmente.", "info")
+        return redirect(url_for("admin.dashboard"))
+
+    latest_block = AuditLog.query.filter_by(
+        action="restaurant.access.blocked",
+        target_type="restaurant",
+        target_id=str(restaurant.id),
+    ).order_by(AuditLog.created_at.desc()).first()
+    previous_override = "free" if restaurant.courtesy else None
+    previous_courtesy = restaurant.courtesy
+    if latest_block:
+        details = json.loads(latest_block.details_json or "{}")
+        restored_override = details.get("previous_access_override")
+        if restored_override in (None, "free"):
+            previous_override = restored_override
+        previous_courtesy = bool(
+            details.get("previous_courtesy", previous_courtesy)
+        )
+    restaurant.access_override = previous_override
+    restaurant.courtesy = previous_courtesy
+    audit("restaurant.access.unblocked", "restaurant", restaurant.id, {
+        "restored_access_override": previous_override,
+    })
+    db.session.commit()
+    flash("Restaurante desbloqueado. O acesso anterior foi restaurado.", "success")
     return redirect(url_for("admin.dashboard"))
 
 

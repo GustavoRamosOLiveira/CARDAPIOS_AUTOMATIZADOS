@@ -87,6 +87,7 @@ class Restaurant(db.Model):
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
     trial_started_at = db.Column(db.DateTime(timezone=True), nullable=True)
     trial_ends_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    subscription_due_date = db.Column(db.Date, nullable=True)
 
     plan = db.relationship("Plan")
     users = db.relationship("User", back_populates="restaurant", cascade="all, delete-orphan")

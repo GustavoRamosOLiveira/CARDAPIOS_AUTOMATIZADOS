@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
-from flask import abort
+from flask import abort, render_template
 from flask_login import current_user, login_required
 
 from .models import Plan
@@ -80,6 +80,11 @@ def require_restaurant(view):
             abort(403)
         if not current_user.restaurant.is_active:
             abort(403)
+        if current_user.restaurant.access_override == "blocked":
+            return render_template(
+                "service_unavailable.html",
+                blocked_panel=True,
+            ), 403
         return view(*args, **kwargs)
     return wrapped
 

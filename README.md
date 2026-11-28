@@ -82,6 +82,12 @@ Para uma alteração futura, um desenvolvedor autorizado deve:
 
 A alteração passa a valer para novos checkouts. Uma assinatura já criada conserva seu `amount_cents` e a integração verifica notificações do Mercado Pago contra esse valor contratado; o comando de sincronização não atualiza nem cancela assinaturas existentes. Qualquer mudança de valor de uma assinatura ativa deve ser feita separadamente pelo processo autorizado do Mercado Pago e tratada como uma decisão comercial, nunca como efeito automático da atualização dos preços dos planos.
 
+## Controle manual de vencimentos e acesso
+
+No painel administrativo, a seção **Gestão manual de assinaturas** permite registrar, editar ou limpar a data de vencimento de cada restaurante. As datas geram avisos para vencimentos próximos ou ultrapassados, mas nunca bloqueiam o acesso automaticamente. Para interromper o serviço, use **Bloquear restaurante** e, para restaurá-lo, **Desbloquear restaurante**; o motivo opcional e as alterações ficam registrados no histórico administrativo existente. O bloqueio não remove produtos, pedidos ou configurações.
+
+O acesso manual/cortesia e o acesso por pagamento confirmado continuam seguindo as regras atuais. Recebimentos manuais devem ser tratados pelo administrador; esta função não cria cobranças nem integra um novo gateway. A nova migration adiciona `restaurant.subscription_due_date` como coluna nullable. Aplique-a com `.\.venv\Scripts\python.exe -m flask --app run.py db upgrade` após backup. Restaurantes existentes ficam sem vencimento definido até que a data seja preenchida.
+
 ## Restaurante de demonstração
 
 O restaurante fictício inicial usa `/restaurante-demo`, recebe o plano Premium por cortesia administrativa e não exige assinatura ou pagamento. Para testar seu painel, o administrador principal deve acessar Administração e usar **Criar / redefinir acesso** com credenciais locais de teste. Substitua todos os dados de demonstração antes de usar em produção. A cortesia não desativa a precedência de bloqueio manual do administrador.

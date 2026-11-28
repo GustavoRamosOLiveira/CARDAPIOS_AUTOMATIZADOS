@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from unittest.mock import Mock, call, patch
@@ -32,6 +32,7 @@ from app.mercadopago_config import (
 from app.models import (
     MAX_PASSWORD_LENGTH,
     MIN_PASSWORD_LENGTH,
+    AuditLog,
     Category,
     Payment,
     Plan,
@@ -1539,6 +1540,251 @@ class PlatformTestCase(unittest.TestCase):
         self.assertTrue(User.query.filter_by(email="owner@example.test").one().check_password(
             "Another-Strong-Password-3"
         ))
+
+    def test_admin_can_set_edit_and_clear_restaurant_due_date_with_audit(self):
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+        endpoint = f"/admin/restaurantes/{self.restaurant.id}/vencimento"
+        first_date = date(2026, 12, 15)
+        response = self.client.post(endpoint, data={
+            "subscription_due_date": first_date.isoformat(),
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.restaurant.subscription_due_date, first_date)
+
+        updated_date = date(2027, 1, 5)
+        response = self.client.post(endpoint, data={
+            "subscription_due_date": updated_date.isoformat(),
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.restaurant.subscription_due_date, updated_date)
+        latest_audit = AuditLog.query.filter_by(
+            action="restaurant.subscription_due_date.updated",
+            target_id=str(self.restaurant.id),
+        ).order_by(AuditLog.created_at.desc()).first()
+        self.assertEqual(latest_audit.actor_id, self.admin.id)
+        self.assertEqual(
+            json.loads(latest_audit.details_json),
+            {
+                "previous_due_date": first_date.isoformat(),
+                "due_date": updated_date.isoformat(),
+            },
+        )
+
+        cleared = self.client.post(endpoint, data={"subscription_due_date": ""})
+        self.assertEqual(cleared.status_code, 302)
+        self.assertIsNone(self.restaurant.subscription_due_date)
+        invalid = self.client.post(endpoint, data={
+            "subscription_due_date": "not-a-date",
+        })
+        self.assertEqual(invalid.status_code, 400)
+
+    @patch("app.admin._today_local", return_value=date(2026, 6, 1))
+    def test_admin_dashboard_groups_due_date_warnings_without_blocking(self, _today):
+        due_dates = {
+            "due-overdue": date(2026, 5, 31),
+            "due-today": date(2026, 6, 1),
+            "due-three-days": date(2026, 6, 4),
+            "due-seven-days": date(2026, 6, 8),
+        }
+        restaurants = {}
+        for slug, due_date in due_dates.items():
+            restaurant = Restaurant(
+                name=slug,
+                slug=slug,
+                plan_id=self.basic.id,
+                access_override="free",
+                subscription_due_date=due_date,
+            )
+            db.session.add(restaurant)
+            restaurants[slug] = restaurant
+        db.session.commit()
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+
+        response = self.client.get("/admin/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Vencidos", response.data)
+        self.assertIn(b"Vencem hoje", response.data)
+        self.assertIn(b"Vencem em at\xc3\xa9 3 dias", response.data)
+        self.assertIn(b"Vencem em at\xc3\xa9 7 dias", response.data)
+        self.assertIn(b"Sem vencimento definido", response.data)
+        for slug in due_dates:
+            self.assertIn(slug.encode(), response.data)
+            self.assertNotEqual(restaurants[slug].access_override, "blocked")
+            self.assertTrue(can_access_menu(restaurants[slug]))
+
+    def test_overdue_date_never_blocks_a_manually_active_restaurant(self):
+        self.restaurant.subscription_due_date = date(2020, 1, 1)
+        self.restaurant.access_override = "free"
+        db.session.commit()
+        self.assertTrue(can_access_menu(self.restaurant))
+        response = self.client.get(f"/{self.restaurant.slug}")
+        self.assertEqual(response.status_code, 200)
+
+    def test_manual_block_and_unblock_preserve_access_and_restaurant_data(self):
+        order = Order(
+            restaurant_id=self.restaurant.id,
+            customer_name="Cliente Teste",
+            customer_phone="5511999999999",
+            fulfillment="pickup",
+            payment_method="Pix",
+            items_json="[]",
+            subtotal_cents=1000,
+            total_cents=1000,
+        )
+        self.restaurant.theme_json = '{"primary":"#123456"}'
+        db.session.add(order)
+        db.session.commit()
+        original_product_ids = [
+            item.id for item in Product.query.filter_by(
+                restaurant_id=self.restaurant.id,
+            ).all()
+        ]
+        original_order_id = order.id
+        original_theme = self.restaurant.theme_json
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+
+        blocked = self.client.post(
+            f"/admin/restaurantes/{self.restaurant.id}/bloquear",
+            data={"reason": "Fatura pendente"},
+        )
+        self.assertEqual(blocked.status_code, 302)
+        self.assertEqual(self.restaurant.access_override, "blocked")
+        self.assertFalse(can_access_menu(self.restaurant))
+        block_record = AuditLog.query.filter_by(
+            action="restaurant.access.blocked",
+            target_id=str(self.restaurant.id),
+        ).one()
+        self.assertEqual(block_record.actor_id, self.admin.id)
+        self.assertEqual(json.loads(block_record.details_json)["reason"], "Fatura pendente")
+
+        public = self.client.get(f"/{self.restaurant.slug}")
+        self.assertEqual(public.status_code, 503)
+        self.assertIn(b"Servi\xc3\xa7o temporariamente indispon\xc3\xadvel", public.data)
+        self.client.post("/sair")
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        panel = self.client.get("/painel/")
+        self.assertEqual(panel.status_code, 403)
+        self.assertIn(b"acesso ao painel deste restaurante", panel.data)
+
+        self.client.post("/sair")
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+        self.assertEqual(self.client.get("/admin/").status_code, 200)
+        unblocked = self.client.post(
+            f"/admin/restaurantes/{self.restaurant.id}/desbloquear",
+        )
+        self.assertEqual(unblocked.status_code, 302)
+        self.assertEqual(self.restaurant.access_override, "free")
+        self.assertTrue(can_access_menu(self.restaurant))
+        self.assertEqual(
+            [item.id for item in Product.query.filter_by(
+                restaurant_id=self.restaurant.id,
+            ).all()],
+            original_product_ids,
+        )
+        self.assertEqual(Order.query.filter_by(id=original_order_id).count(), 1)
+        self.assertEqual(self.restaurant.theme_json, original_theme)
+        history = self.client.get("/admin/")
+        self.assertIn(b"Fatura pendente", history.data)
+        self.assertIn(b"Restaurante desbloqueado", history.data)
+        self.assertEqual(
+            AuditLog.query.filter_by(
+                action="restaurant.access.unblocked",
+                target_id=str(self.restaurant.id),
+            ).count(),
+            1,
+        )
+
+        self.client.post("/sair")
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        self.assertEqual(self.client.get("/painel/").status_code, 200)
+        self.assertEqual(
+            self.client.get(f"/{self.restaurant.slug}").status_code,
+            200,
+        )
+
+    def test_restaurant_user_cannot_change_due_date_or_block_status(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        due_date = date(2027, 2, 1)
+        responses = (
+            self.client.post(
+                f"/admin/restaurantes/{self.restaurant.id}/vencimento",
+                data={"subscription_due_date": due_date.isoformat()},
+            ),
+            self.client.post(
+                f"/admin/restaurantes/{self.restaurant.id}/bloquear",
+                data={"reason": "Unauthorized"},
+            ),
+            self.client.post(
+                f"/admin/restaurantes/{self.restaurant.id}/desbloquear",
+            ),
+        )
+        self.assertTrue(all(response.status_code == 403 for response in responses))
+        self.assertIsNone(self.restaurant.subscription_due_date)
+        self.assertEqual(self.restaurant.access_override, "free")
+        self.assertEqual(
+            AuditLog.query.filter(
+                AuditLog.action.in_((
+                    "restaurant.subscription_due_date.updated",
+                    "restaurant.access.blocked",
+                    "restaurant.access.unblocked",
+                )),
+            ).count(),
+            0,
+        )
+
+    def test_due_date_migration_preserves_existing_rows_and_refuses_data_loss(self):
+        migration_path = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "versions"
+            / "d14f8c7a6b22_add_restaurant_subscription_due_date.py"
+        )
+        spec = importlib.util.spec_from_file_location(
+            "add_restaurant_subscription_due_date",
+            migration_path,
+        )
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        engine = create_engine("sqlite://")
+        try:
+            with engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "CREATE TABLE restaurant (id INTEGER PRIMARY KEY, name VARCHAR(120) NOT NULL)"
+                )
+                connection.exec_driver_sql(
+                    "INSERT INTO restaurant (id, name) VALUES (1, 'Existente')"
+                )
+                with Operations.context(MigrationContext.configure(connection)):
+                    migration.upgrade()
+                self.assertEqual(
+                    connection.execute(text(
+                        "SELECT name, subscription_due_date FROM restaurant WHERE id=1"
+                    )).one(),
+                    ("Existente", None),
+                )
+                connection.execute(text(
+                    "UPDATE restaurant SET subscription_due_date=:due_date WHERE id=1"
+                ), {"due_date": date(2027, 1, 1)})
+                with self.assertRaises(RuntimeError):
+                    with Operations.context(MigrationContext.configure(connection)):
+                        migration.downgrade()
+                self.assertEqual(
+                    connection.execute(text(
+                        "SELECT subscription_due_date FROM restaurant WHERE id=1"
+                    )).scalar_one(),
+                    "2027-01-01",
+                )
+                connection.execute(text(
+                    "UPDATE restaurant SET subscription_due_date=NULL WHERE id=1"
+                ))
+                with Operations.context(MigrationContext.configure(connection)):
+                    migration.downgrade()
+                self.assertNotIn(
+                    "subscription_due_date",
+                    {column["name"] for column in inspect(connection).get_columns("restaurant")},
+                )
+        finally:
+            engine.dispose()
 
     def test_signed_webhook_rejects_body_id_mismatch(self):
         self.app.config["MERCADOPAGO_SANDBOX_ACCESS_TOKEN"] = "APP_USR-test-token"
