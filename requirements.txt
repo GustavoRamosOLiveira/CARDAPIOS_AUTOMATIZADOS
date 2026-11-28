@@ -1,0 +1,10 @@
+Flask>=3.1,<4
+python-dotenv>=1.0,<2
+Flask-SQLAlchemy>=3.1,<4
+Flask-Migrate>=4,<5
+Flask-Login>=0.6,<1
+Flask-WTF>=1.2,<2
+requests>=2.32,<3
+qrcode[pil]>=8,<9
+gunicorn>=23,<24
+psycopg[binary]>=3.2,<4

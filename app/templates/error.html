@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Acesso indisponível{% endblock %}
+{% block content %}
+<section class="panel narrow">
+  <h1>{{ message }}</h1>
+  <p>Verifique o endereço ou volte ao painel.</p>
+  <a class="button" href="{{ url_for('auth.login') }}">Continuar</a>
+</section>
+{% endblock %}

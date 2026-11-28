@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}{{ restaurant.name }} · Cardápio{% endblock %}
+{% block body_class %}menu-page{% endblock %}
+{% block body_preset %}{{ theme.preset }}{% endblock %}
+{% block body_mode %}{{ theme.mode }}{% endblock %}
+{% block body_style %}--menu-primary:{{ theme.primary }};--menu-secondary:{{ theme.secondary }};--menu-background:{{ theme.background }};--menu-text:{{ theme.text }};--menu-button:{{ theme.button }};--menu-highlight:{{ theme.highlight }};--menu-card:{{ theme.card }}{% endblock %}
+{% block content %}
+<div class="public-menu" data-preset="{{ theme.preset }}" data-mode="{{ theme.mode }}" data-card-style="{{ theme.card_style }}">
+<section class="menu-hero">
+  {% if theme.banner_url %}<img class="menu-banner-image" src="{{ theme.banner_url }}" alt="" aria-hidden="true"><span class="menu-banner-shade" aria-hidden="true"></span>{% endif %}
+  {% if theme.logo_url %}<img class="restaurant-logo" src="{{ theme.logo_url }}" alt="Logo {{ restaurant.name }}">{% endif %}
+  <div><p class="eyebrow">Cardápio digital</p><h1>{{ restaurant.name }}</h1><p>{{ theme.menu_text or restaurant.description }}</p>
+    {% if restaurant.opening_hours %}<small>{{ restaurant.opening_hours }}</small>{% endif %}</div>
+</section>
+{% if not restaurant.phone %}<div class="notice info">Este restaurante ainda não configurou o WhatsApp para receber pedidos.</div>{% endif %}
+<section class="menu-toolbar">
+  <label class="search-label">Pesquisar produtos<input id="product-search" type="search" placeholder="O que você está procurando?"></label>
+  <nav class="category-nav">{% for category in categories %}<a href="#categoria-{{ category.id }}">{{ category.name }}</a>{% endfor %}</nav>
+</section>
+{% if has_feature(restaurant, 'banners') and theme.get('banner_url') %}<div class="banner-callout">Oferta especial · Faça seu pedido diretamente pelo WhatsApp.</div>{% endif %}
+{% for category in categories %}
+<section class="menu-section" id="categoria-{{ category.id }}">
+  <h2>{{ category.name }}</h2>
+  <div class="product-grid">
+  {% for product in products if product.category_id == category.id %}
+    <article class="product-card" data-search="{{ (product.name ~ ' ' ~ product.description)|lower }}">
+      {% if product.image_url %}<img class="product-image" src="{{ product.image_url }}" alt="{{ product.name }}" loading="lazy">{% else %}<div class="product-image-placeholder" aria-hidden="true"><span>{{ restaurant.name[:1] }}</span></div>{% endif %}
+      <div class="product-content">
+        <div class="product-title"><h3>{{ product.name }}</h3>{% if product.is_featured and has_feature(restaurant, 'featured_products') %}<span class="badge">Destaque</span>{% endif %}</div>
+        <p>{{ product.description }}</p><strong class="price">{{ product.price_cents|brl }}</strong>
+        {% if has_feature(restaurant, 'addons') and product.addons %}
+        <fieldset class="addon-list"><legend>Adicionais</legend>{% for addon in product.addons if addon.is_active %}<label><input type="checkbox" class="addon-choice" value="{{ addon.id }}"> {{ addon.name }} (+ {{ addon.price_cents|brl }})</label>{% endfor %}</fieldset>
+        {% endif %}
+        <label class="product-note">Observação<input type="text" class="product-note-input" maxlength="250" placeholder="Ex.: sem cebola"></label>
+        <button type="button" class="button add-product" data-product-id="{{ product.id }}" {% if not restaurant.phone %}disabled{% endif %}>Adicionar ao carrinho</button>
+      </div>
+    </article>
+  {% endfor %}
+  </div>
+</section>
+{% endfor %}
+{% if has_feature(restaurant, 'coupons') %}<p class="muted">Possui cupom? Informe-o na finalização do pedido.</p>{% endif %}
+<button id="open-cart" class="floating-cart" type="button">Carrinho <span id="cart-count">0</span> · <span id="cart-total">R$ 0,00</span></button>
+<dialog id="cart-dialog" class="cart-dialog">
+  <form method="dialog" class="dialog-close"><button class="link-button" aria-label="Fechar">Fechar</button></form>
+  <h2>Seu pedido</h2><div id="cart-items"></div>
+  <p id="cart-empty" class="muted">Seu carrinho está vazio.</p>
+  <button id="refresh-quote" class="button secondary small" type="button">Atualizar total no servidor</button>
+  <p class="cart-total-line">Total: <strong id="checkout-total">R$ 0,00</strong></p>
+  <form id="checkout-form" class="stack">
+    <label>Seu nome<input name="customer_name" maxlength="120" required></label>
+    <label>Telefone com DDD<input name="customer_phone" type="tel" required></label>
+    <label>Receber pedido<select name="fulfillment" id="fulfillment"><option value="delivery">Entrega</option>{% if has_feature(restaurant, 'pickup') %}<option value="pickup">Retirada</option>{% endif %}</select></label>
+    <label id="address-field">Endereço de entrega<input name="address" maxlength="250"></label>
+    <label>Forma de pagamento<select name="payment_method" required><option value="Pix">Pix</option><option value="Dinheiro">Dinheiro</option><option value="Cartão de crédito">Cartão de crédito</option><option value="Cartão de débito">Cartão de débito</option></select></label>
+    {% if has_feature(restaurant, 'coupons') %}<label>Cupom de desconto<input name="coupon_code" maxlength="40"></label>{% endif %}
+    <label>Observações do pedido<input name="notes" maxlength="500"></label>
+    <p id="checkout-error" class="notice error" hidden></p>
+    <button id="submit-order" class="button" type="submit">Finalizar pelo WhatsApp</button>
+    <a id="checkout-whatsapp-link" class="button secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Abrir WhatsApp</a>
+  </form>
+</dialog>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+window.menuConfig = {
+  restaurantSlug: {{ restaurant.slug|tojson }},
+  deliveryFee: {{ restaurant.delivery_fee_cents if has_feature(restaurant, 'delivery') else 0 }},
+  products: {{ products|map(attribute='id')|list|tojson }},
+  csrfToken: {{ csrf_token()|tojson }}
+};
+</script>
+<script src="{{ url_for('static', filename='menu.js') }}" defer></script>
+{% endblock %}

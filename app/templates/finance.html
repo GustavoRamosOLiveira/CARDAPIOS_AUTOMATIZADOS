@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Financeiro{% endblock %}
+{% block content %}
+<h1>Pagamentos e assinaturas</h1>
+<section class="panel"><h2>Pagamentos</h2><div class="table-wrap"><table><thead><tr><th>Restaurante</th><th>Mercado Pago</th><th>Valor</th><th>Status</th><th>Aprovado em</th></tr></thead><tbody>
+{% for payment in payments %}<tr><td>{{ payment.restaurant.name }}</td><td>{{ payment.provider_id }}</td><td>{{ payment.amount_cents|brl }}</td><td>{{ payment.status }}</td><td>{{ payment.approved_at or '—' }}</td></tr>{% else %}<tr><td colspan="5">Nenhum pagamento confirmado pelo provedor.</td></tr>{% endfor %}
+</tbody></table></div></section>
+<section class="panel"><h2>Assinaturas</h2><div class="table-wrap"><table><thead><tr><th>Restaurante</th><th>Plano</th><th>Mercado Pago</th><th>Status</th><th>Atualizada</th></tr></thead><tbody>
+{% for subscription in subscriptions %}<tr><td>{{ subscription.restaurant.name }}</td><td>{{ subscription.plan.name }}</td><td>{{ subscription.provider_id or 'Aguardando checkout' }}</td><td>{{ subscription.status }}</td><td>{{ subscription.updated_at }}</td></tr>{% else %}<tr><td colspan="5">Nenhuma assinatura.</td></tr>{% endfor %}
+</tbody></table></div></section>
+{% endblock %}

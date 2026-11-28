@@ -1,0 +1,17 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+instance/
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+.coverage
+.coverage.*
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+*.log

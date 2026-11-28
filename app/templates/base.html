@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>{% block title %}Cardápios{% endblock %} · Cardápios</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body class="{% block body_class %}{% endblock %}" data-preset="{% block body_preset %}{% endblock %}" data-mode="{% block body_mode %}{% endblock %}" style="{% block body_style %}{% endblock %}">
+  <header class="topbar">
+    <a class="brand" href="{{ url_for('auth.login') }}">Cardápios</a>
+    <nav>
+      {% if current_user.is_authenticated %}
+        {% if current_user.is_superadmin %}
+          <a href="{{ url_for('admin.dashboard') }}">Administração</a>
+          <a href="{{ url_for('admin.payment_history') }}">Financeiro</a>
+          <a href="{{ url_for('admin.audit_log') }}">Auditoria</a>
+        {% else %}
+          <a href="{{ url_for('restaurant.dashboard') }}">Meu painel</a>
+          <a href="{{ url_for('billing.plans') }}">Planos</a>
+        {% endif %}
+        <form method="post" action="{{ url_for('auth.logout') }}" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="link-button" type="submit">Sair</button>
+        </form>
+      {% else %}
+        <a href="{{ url_for('auth.login') }}">Entrar</a>
+      {% endif %}
+    </nav>
+  </header>
+  <main class="container">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}
+        <div class="notice {{ category }}">{{ message }}</div>
+      {% endfor %}
+    {% endwith %}
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="footer">Cardápios digitais para restaurantes independentes.</footer>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

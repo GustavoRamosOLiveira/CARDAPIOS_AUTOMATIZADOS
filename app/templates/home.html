@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Cardápios digitais para restaurantes{% endblock %}
+{% block content %}
+<section class="home-hero">
+  <p class="eyebrow">Plataforma para restaurantes</p>
+  <h1>Seu cardápio digital.<br>Seu canal direto de pedidos.</h1>
+  <p>Cadastre produtos, personalize sua página e receba pedidos organizados pelo WhatsApp.</p>
+  <a class="button" href="{{ url_for('auth.login') }}">Acessar painel</a>
+</section>
+<h2>Planos mensais</h2>
+<div class="plan-grid">
+{% for plan in plans %}
+  <section class="plan-card">
+    <h3>{{ plan.name }}</h3>
+    <p class="price">{% if plan.official_price_cents is not none %}{{ plan.official_price_cents|brl }}<small> / mês</small>{% else %}Preço não configurado{% endif %}</p>
+    <p>{% if plan.product_limit %}Até {{ plan.product_limit }} produtos e {{ plan.category_limit }} categorias{% else %}Produtos e categorias ilimitados{% endif %}</p>
+    <ul class="feature-list">
+      <li>Cardápio exclusivo, carrinho e pedidos pelo WhatsApp</li>
+      <li>Painel para produtos, preços e categorias</li>
+      {% if plan.features.get('custom_colors') %}<li>Personalização completa de cores</li>{% endif %}
+      {% if plan.features.get('addons') %}<li>Adicionais, entrega configurável e retirada</li>{% endif %}
+      {% if plan.features.get('qr_code') %}<li>QR Code e relatórios básicos</li>{% endif %}
+      {% if plan.features.get('coupons') %}<li>Cupons e banners promocionais</li>{% endif %}
+      {% if plan.features.get('featured_products') %}<li>Destaque e agendamento de produtos</li>{% endif %}
+      {% if plan.features.get('advanced_reports') %}<li>Relatórios avançados e personalização avançada</li>{% endif %}
+    </ul>
+  </section>
+{% endfor %}
+</div>
+<p class="muted">O acesso pago é liberado após confirmação do pagamento pelo Mercado Pago. Restaurantes também podem receber acesso cortesia administrativo.</p>
+{% endblock %}

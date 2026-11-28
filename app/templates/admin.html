@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}Administração{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><p class="eyebrow">Controle da plataforma</p><h1>Administração</h1></div>
+  <a class="button secondary" href="{{ url_for('admin.payment_history') }}">Pagamentos e assinaturas</a>
+</div>
+<div class="stats">
+  <div class="stat"><span>Parceiros</span><strong>{{ counts.partners }}</strong></div>
+  <div class="stat"><span>Ativos</span><strong>{{ counts.active }}</strong></div>
+  <div class="stat"><span>Bloqueados</span><strong>{{ counts.blocked }}</strong></div>
+  <div class="stat"><span>Sem acesso automático</span><strong>{{ counts.delinquent }}</strong></div>
+  <div class="stat"><span>Faturamento acumulado</span><strong>{{ counts.revenue|brl }}</strong></div>
+</div>
+<section class="panel">
+  <h2>Cadastrar restaurante</h2>
+  <form method="post" action="{{ url_for('admin.create_restaurant') }}" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Nome<input name="name" required></label>
+    <label>Slug do link<input name="slug" placeholder="gerado pelo nome"></label>
+    <label>WhatsApp<input name="phone" inputmode="tel"></label>
+    <label>E-mail do responsável<input name="email" type="email" required></label>
+    <label>Senha inicial (mín. 8)<input name="password" type="password" minlength="8" maxlength="256" required></label>
+    <label>Plano<select name="plan">{% for plan in plans %}<option value="{{ plan.slug }}">{{ plan.name }}</option>{% endfor %}</select></label>
+    <label class="check"><input type="checkbox" name="courtesy" value="yes"> Acesso gratuito por cortesia</label>
+    <button class="button" type="submit">Cadastrar parceiro</button>
+  </form>
+</section>
+<section class="panel">
+  <h2>Restaurantes</h2>
+  {% for restaurant in restaurants %}
+    <article class="record">
+      <div class="record-head">
+        <div><strong>{{ restaurant.name }}</strong> <span class="muted">/ {{ restaurant.slug }}</span>
+          <div class="muted">{{ restaurant.plan.name }} ·
+            {% if not restaurant.is_active %}desativado{% elif restaurant.access_override == 'blocked' %}bloqueado pelo administrador{% elif restaurant.access_override == 'free' %}cortesia{% elif trial_access[restaurant.id] %}teste Premium até {{ restaurant.trial_ends_at|local_datetime }}{% elif menu_access[restaurant.id] %}assinatura paga e ativa{% else %}sem acesso confirmado{% endif %}
+          </div>
+        </div>
+        <a href="{{ url_for('menu.public_menu', slug=restaurant.slug) }}" target="_blank" rel="noopener">Abrir cardápio</a>
+      </div>
+      <form method="post" action="{{ url_for('admin.update_restaurant', restaurant_id=restaurant.id) }}" class="form-grid compact">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label>Nome<input name="name" value="{{ restaurant.name }}" required></label>
+        <label>Slug<input name="slug" value="{{ restaurant.slug }}" required></label>
+        <label>WhatsApp<input name="phone" value="{{ restaurant.phone }}"></label>
+        <label>Plano<select name="plan">{% for plan in plans %}<option value="{{ plan.slug }}" {% if plan.id == restaurant.plan_id %}selected{% endif %}>{{ plan.name }}</option>{% endfor %}</select></label>
+        <label>Acesso manual<select name="access_override">
+          <option value="" {% if not restaurant.access_override %}selected{% endif %}>Automático por pagamento</option>
+          <option value="free" {% if restaurant.access_override == 'free' %}selected{% endif %}>Liberar gratuitamente / cortesia</option>
+          <option value="blocked" {% if restaurant.access_override == 'blocked' %}selected{% endif %}>Bloquear imediatamente</option>
+        </select></label>
+        <label class="check"><input type="checkbox" name="is_active" value="yes" {% if restaurant.is_active %}checked{% endif %}> Estabelecimento ativo</label>
+        <button class="button small" type="submit">Salvar alterações</button>
+      </form>
+      <form method="post" action="{{ url_for('admin.manage_restaurant_access', restaurant_id=restaurant.id) }}" class="form-grid compact access-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label>Conta do restaurante<input type="email" name="email" value="{{ restaurant.users[0].email if restaurant.users else restaurant.contact_email }}" required></label>
+        <label>Nova senha (mín. 8)<input type="password" name="password" minlength="8" maxlength="256" required></label>
+        <button class="button secondary small" type="submit">Criar / redefinir acesso</button>
+      </form>
+      {% if restaurant.slug != 'restaurante-demo' %}
+      <form method="post" action="{{ url_for('admin.delete_restaurant', restaurant_id=restaurant.id) }}" onsubmit="return confirm('Desativar este restaurante? Os históricos serão preservados.')">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="link-button danger" type="submit">Desativar parceiro</button>
+      </form>
+      {% endif %}
+    </article>
+  {% else %}<p>Nenhum parceiro cadastrado.</p>{% endfor %}
+</section>
+<section class="panel">
+  <h2>Planos e limites</h2>
+  <div class="plan-grid">
+  {% for plan in plans %}
+    <form method="post" action="{{ url_for('admin.update_plan', plan_id=plan.id) }}" class="plan-card">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <h3>{{ plan.name }}</h3>
+      <p>Preço mensal: <strong>{% if plan.official_price_cents is not none %}{{ plan.official_price_cents|brl }}{% else %}Não configurado{% endif %}</strong></p>
+      <label>Limite de produtos<input name="product_limit" type="number" min="1" value="{{ plan.product_limit or '' }}" placeholder="Ilimitado"></label>
+      <label>Limite de categorias<input name="category_limit" type="number" min="1" value="{{ plan.category_limit or '' }}" placeholder="Ilimitado"></label>
+      <button class="button small" type="submit">Atualizar plano</button>
+    </form>
+  {% endfor %}
+  </div>
+</section>
+{% endblock %}

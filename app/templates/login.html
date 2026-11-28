@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Entrar{% endblock %}
+{% block content %}
+<section class="panel narrow">
+  <p class="eyebrow">Área segura</p>
+  <h1>Entrar na plataforma</h1>
+  <form method="post" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>E-mail<input type="email" name="email" autocomplete="username" required></label>
+    <label>Senha<input type="password" name="password" autocomplete="current-password" required></label>
+    <button class="button" type="submit">Entrar</button>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Planos{% endblock %}
+{% block content %}
+<p class="eyebrow">Assinatura mensal</p><h1>Escolha seu plano</h1>
+<p>O acesso automático só é liberado após confirmação do pagamento pelo Mercado Pago. O administrador pode conceder ou bloquear acesso manualmente.</p>
+<div class="plan-grid">
+{% for plan in plans %}
+  <section class="panel plan-card {% if plan.id == restaurant.plan_id %}selected{% endif %}">
+    <h2>{{ plan.name }}</h2><p class="price">{% if plan.official_price_cents is not none %}{{ plan.official_price_cents|brl }}<small> / mês</small>{% else %}Preço não configurado{% endif %}</p>
+    <p>{% if plan.product_limit %}Até {{ plan.product_limit }} produtos e {{ plan.category_limit }} categorias{% else %}Produtos e categorias ilimitados{% endif %}</p>
+    <ul class="feature-list">
+      <li>Cardápio exclusivo, carrinho e pedidos pelo WhatsApp</li><li>Painel de gerenciamento e edição de preços</li>
+      {% if plan.features.get('custom_colors') %}<li>Personalização completa das cores</li>{% endif %}
+      {% if plan.features.get('addons') %}<li>Adicionais, taxas de entrega e retirada</li>{% endif %}
+      {% if plan.features.get('qr_code') %}<li>QR Code exclusivo e relatórios básicos</li>{% endif %}
+      {% if plan.features.get('coupons') %}<li>Cupons de desconto e banners promocionais</li>{% endif %}
+      {% if plan.features.get('featured_products') %}<li>Destaque e agendamento de produtos</li>{% endif %}
+      {% if plan.features.get('advanced_reports') %}<li>Relatórios avançados e personalização avançada</li>{% endif %}
+    </ul>
+    {% if plan.official_price_cents is not none %}
+    <form method="post" action="{{ url_for('billing.checkout') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="plan" value="{{ plan.slug }}">
+      <button class="button" type="submit">Assinar {{ plan.name }}</button>
+    </form>
+    {% endif %}
+  </section>
+{% endfor %}
+</div>
+<p class="notice info">A integração usa o checkout oficial de assinaturas recorrentes do Mercado Pago. Para testes, configure MERCADOPAGO_ENVIRONMENT=sandbox e as variáveis MERCADOPAGO_SANDBOX_ACCESS_TOKEN e MERCADOPAGO_SANDBOX_WEBHOOK_SECRET no servidor. Em produção, use MERCADOPAGO_ENVIRONMENT=production com MERCADOPAGO_PRODUCTION_ACCESS_TOKEN e MERCADOPAGO_PRODUCTION_WEBHOOK_SECRET. Obtenha as credenciais no ambiente correspondente do Mercado Pago.</p>
+{% endblock %}

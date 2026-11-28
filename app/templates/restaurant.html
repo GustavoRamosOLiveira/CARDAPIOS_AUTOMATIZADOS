@@ -1,0 +1,203 @@
+{% extends "base.html" %}
+{% block title %}Painel · {{ restaurant.name }}{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">{{ restaurant.plan.name }}</p><h1>{{ restaurant.name }}</h1><p class="muted">Cardápio: <span id="menu-link">{{ config['APP_BASE_URL'] }}/{{ restaurant.slug }}</span></p><button id="copy-menu-link" class="button secondary small" type="button" data-url="{{ config['APP_BASE_URL'] }}/{{ restaurant.slug }}">Copiar link</button><span id="copy-status" class="muted" role="status"></span></div><a class="button secondary" target="_blank" rel="noopener" href="{{ url_for('menu.public_menu', slug=restaurant.slug) }}">Visualizar cardápio</a></div>
+{% if restaurant.access_override == 'blocked' or not restaurant.is_active %}<div class="notice error">O acesso ao cardápio está bloqueado pelo administrador.</div>{% elif trial_active %}<div class="notice info">Teste gratuito Premium ativo até {{ restaurant.trial_ends_at|local_datetime }}. Depois desse horário, o acesso dependerá da confirmação da assinatura e do pagamento.</div>{% elif not menu_access %}<div class="notice info">O cardápio não é público até que um pagamento seja confirmado ou o administrador conceda cortesia. <a href="{{ url_for('billing.plans') }}">Ver planos</a>.</div>{% endif %}
+<div class="stats"><div class="stat"><span>Produtos</span><strong>{{ counts.products }}{% if restaurant.plan.product_limit %} / {{ restaurant.plan.product_limit }}{% endif %}</strong></div><div class="stat"><span>Categorias</span><strong>{{ counts.categories }}{% if restaurant.plan.category_limit %} / {{ restaurant.plan.category_limit }}{% endif %}</strong></div><div class="stat"><span>Pedidos</span><strong>{{ counts.orders|length }}</strong></div></div>
+<section class="panel">
+  <h2>Informações do estabelecimento</h2>
+  <form method="post" action="{{ url_for('restaurant.update_profile') }}" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Nome<input name="name" value="{{ restaurant.name }}" required></label>
+    <label>WhatsApp com DDD<input name="phone" value="{{ restaurant.phone }}" required></label>
+    <label>Endereço<input name="address" value="{{ restaurant.address }}"></label>
+    <label>Taxa de entrega (R$)<input name="delivery_fee" type="number" step="0.01" min="0" value="{{ '%.2f'|format(restaurant.delivery_fee_cents/100) }}" {% if not plan_features.get('delivery') %}disabled{% endif %}></label>
+    <label class="wide">Descrição<input name="description" value="{{ restaurant.description }}"></label>
+    <label class="wide">Horários de funcionamento<input name="opening_hours" value="{{ restaurant.opening_hours }}" placeholder="Ex.: Seg-Sáb, 18h às 23h"></label>
+    <button class="button" type="submit">Salvar informações</button>
+  </form>
+</section>
+<section class="panel">
+  <h2>Categorias</h2>
+  <form method="post" action="{{ url_for('restaurant.create_category') }}" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="name" placeholder="Nova categoria" required>
+    <button class="button small" type="submit">Adicionar</button>
+  </form>
+  {% for category in categories %}
+  <div class="row-control">
+    <form method="post" action="{{ url_for('restaurant.update_category', category_id=category.id) }}" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="name" value="{{ category.name }}" required>
+      <button class="button secondary small" type="submit">Renomear</button>
+    </form>
+    <form method="post" action="{{ url_for('restaurant.delete_category', category_id=category.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">Excluir</button></form>
+  </div>{% else %}<p class="muted">Cadastre a primeira categoria.</p>{% endfor %}
+</section>
+<section class="panel">
+  <h2>Adicionar produto</h2>
+  {% if categories %}
+  <form method="post" action="{{ url_for('restaurant.create_product') }}" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Nome<input name="name" required></label><label>Preço (R$)<input name="price" type="number" min="0.01" step="0.01" required></label>
+    <label>Categoria<select name="category_id">{% for category in categories %}<option value="{{ category.id }}">{{ category.name }}</option>{% endfor %}</select></label>
+    <label>URL da imagem<input name="image_url" type="url" placeholder="https://..."></label>
+    <label class="wide">Descrição<input name="description"></label>
+    <button class="button" type="submit">Adicionar produto</button>
+  </form>
+  {% else %}<p>Cadastre uma categoria antes de criar produtos.</p>{% endif %}
+</section>
+<section class="panel"><h2>Produtos</h2>
+{% for product in products %}
+  <details class="record"><summary><strong>{{ product.name }}</strong> · {{ product.price_cents|brl }} · {{ product.category.name }}</summary>
+    <form method="post" action="{{ url_for('restaurant.update_product', product_id=product.id) }}" class="form-grid compact">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Nome<input name="name" value="{{ product.name }}" required></label><label>Preço (R$)<input name="price" type="number" min="0.01" step="0.01" value="{{ '%.2f'|format(product.price_cents/100) }}" required></label>
+      <label>Categoria<select name="category_id">{% for category in categories %}<option value="{{ category.id }}" {% if category.id == product.category_id %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select></label>
+      <label>Imagem<input name="image_url" type="url" value="{{ product.image_url }}"></label>
+      <label class="wide">Descrição<input name="description" value="{{ product.description }}"></label>
+      <label class="check"><input type="checkbox" name="is_active" value="yes" {% if product.is_active %}checked{% endif %}> Disponível no cardápio</label>
+      {% if plan_features.get('featured_products') %}<label class="check"><input type="checkbox" name="is_featured" value="yes" {% if product.is_featured %}checked{% endif %}> Destaque</label>{% endif %}
+      {% if plan_features.get('availability_schedule') %}<label>Disponível a partir de<input type="datetime-local" name="available_from" value="{{ product.available_from|local_datetime }}"></label><label>Disponível até<input type="datetime-local" name="available_until" value="{{ product.available_until|local_datetime }}"></label>{% endif %}
+      <button class="button small" type="submit">Salvar produto</button>
+    </form>
+    {% if plan_features.get('addons') %}<form method="post" action="{{ url_for('restaurant.create_addon', product_id=product.id) }}" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="name" placeholder="Adicional" required><input name="price" type="number" min="0" step="0.01" placeholder="Preço" required><button class="button secondary small">Adicionar adicional</button>
+    </form><p class="muted">{% for addon in product.addons %}{{ addon.name }} (+{{ addon.price_cents|brl }}) <form method="post" class="inline" action="{{ url_for('restaurant.delete_addon', addon_id=addon.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">remover</button></form>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+    <form method="post" action="{{ url_for('restaurant.delete_product', product_id=product.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">Excluir produto</button></form>
+  </details>
+{% else %}<p>Nenhum produto cadastrado.</p>{% endfor %}
+</section>
+<section class="panel appearance-panel" id="aparencia">
+  <div class="page-heading">
+    <div><p class="eyebrow">Identidade da sua loja</p><h2>Aparência do Cardápio</h2><p class="muted">Escolha um tema e veja a prévia mudar em tempo real.</p></div>
+    {% if plan_features.get('qr_code') %}<a href="{{ url_for('restaurant.qr_code') }}">Baixar QR Code</a>{% endif %}
+  </div>
+  {% if plan_features.get('custom_colors') %}
+  <p class="notice info">Seu plano permite personalizar as cores. O Premium também inclui banner, texto de destaque e estilo avançado dos cards.</p>
+  <form method="post" action="{{ url_for('restaurant.update_customization') }}" class="appearance-form" data-theme-form>
+  {% else %}
+  <p class="notice info">Seu plano inclui todos os temas prontos. A personalização individual de cores está disponível nos planos Profissional e Premium.</p>
+  <form method="post" action="{{ url_for('restaurant.update_preset') }}" class="appearance-form" data-theme-form>
+  {% endif %}
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <fieldset class="theme-picker">
+      <legend>Temas prontos</legend>
+      <div class="theme-options">
+      {% for key, definition in themes.items() %}
+        <label class="theme-option">
+          <input type="radio" name="preset" value="{{ key }}" {% if theme.get('preset') == key %}checked{% endif %}>
+          <span class="theme-option-body">
+            <span class="theme-swatches" aria-hidden="true">
+              <i style="--swatch:{{ definition.primary }}"></i><i style="--swatch:{{ definition.highlight }}"></i><i style="--swatch:{{ definition.background }}"></i>
+            </span>
+            <strong>{{ definition.name }}</strong>
+            <small>{{ 'Escuro' if definition.mode == 'dark' else 'Claro' }} · identidade exclusiva</small>
+          </span>
+        </label>
+      {% endfor %}
+      </div>
+    </fieldset>
+    <label class="mode-control">Modo de exibição
+      <select name="mode">
+        <option value="light" {% if theme.get('mode') == 'light' %}selected{% endif %}>Claro</option>
+        <option value="dark" {% if theme.get('mode') == 'dark' %}selected{% endif %}>Escuro</option>
+      </select>
+    </label>
+    {% if plan_features.get('custom_colors') %}
+    <fieldset class="color-editor">
+      <legend>Personalize as cores</legend>
+      <div class="color-grid">
+        <label>Cor principal<input type="color" name="primary" value="{{ theme.primary }}"></label>
+        <label>Cor secundária<input type="color" name="secondary" value="{{ theme.secondary }}"></label>
+        <label>Fundo da página<input type="color" name="background" value="{{ theme.background }}"></label>
+        <label>Textos<input type="color" name="text" value="{{ theme.text }}"></label>
+        <label>Botões<input type="color" name="button" value="{{ theme.button }}"></label>
+        <label>Destaques e preços<input type="color" name="highlight" value="{{ theme.highlight }}"></label>
+        <label>Cards e superfícies<input type="color" name="card" value="{{ theme.card }}"></label>
+      </div>
+      <label>Logotipo (URL segura HTTPS)<input type="url" name="logo_url" maxlength="500" value="{{ theme.logo_url }}" placeholder="https://..."></label>
+    </fieldset>
+    {% endif %}
+    {% if plan_features.get('advanced_customization') %}
+    <fieldset class="color-editor">
+      <legend>Personalização avançada Premium</legend>
+      <div class="form-grid compact">
+        <label>Banner do cardápio (URL HTTPS)<input type="url" name="banner_url" maxlength="500" value="{{ theme.banner_url }}" placeholder="https://..."></label>
+        <label>Texto de destaque<input name="menu_text" maxlength="160" value="{{ theme.menu_text }}" placeholder="Uma mensagem para seus clientes"></label>
+        <label>Formato dos cards<select name="card_style"><option value="rounded" {% if theme.card_style == 'rounded' %}selected{% endif %}>Arredondado</option><option value="square" {% if theme.card_style == 'square' %}selected{% endif %}>Geométrico</option></select></label>
+      </div>
+    </fieldset>
+    {% endif %}
+    <div class="appearance-actions">
+      <button class="button" type="submit">Salvar aparência</button>
+      <span class="muted">As alterações serão aplicadas ao cardápio público.</span>
+    </div>
+  </form>
+  <div class="appearance-preview-wrap">
+    <div><p class="eyebrow">Pré-visualização em tempo real</p><h3>Como seus clientes verão no celular</h3></div>
+    <div id="theme-preview" class="theme-preview" data-preset="{{ theme.preset }}" data-mode="{{ theme.mode }}"
+      style="--menu-primary:{{ theme.primary }};--menu-secondary:{{ theme.secondary }};--menu-background:{{ theme.background }};--menu-text:{{ theme.text }};--menu-button:{{ theme.button }};--menu-highlight:{{ theme.highlight }};--menu-card:{{ theme.card }};">
+      <div class="preview-phone">
+        <div class="preview-mobile-page">
+          <div class="preview-menu-hero">
+            <img id="preview-logo" src="{{ theme.logo_url }}" alt="" {% if not theme.logo_url %}hidden{% endif %}><span class="preview-monogram" {% if theme.logo_url %}hidden{% endif %}>{{ restaurant.name[:1] }}</span>
+            <div><small>MENU DIGITAL</small><strong id="preview-title">{{ restaurant.name }}</strong><p id="preview-description" data-fallback="{{ restaurant.description }}">{{ theme.menu_text or restaurant.description }}</p></div>
+          </div>
+          <div class="preview-menu-content">
+            <div class="preview-category"><strong>{{ categories[0].name if categories else 'Cardápio' }}</strong><span>Ver tudo</span></div>
+            <article class="preview-product">
+              {% if products and products[0].image_url %}<img id="preview-product-image" src="{{ products[0].image_url }}" alt="" loading="lazy">{% else %}<div class="preview-product-art" aria-hidden="true"></div>{% endif %}
+              <div><strong id="preview-product-title">{{ products[0].name if products else 'Seus produtos' }}</strong><p>{{ products[0].description if products else 'A apresentação dos seus produtos aparecerá aqui.' }}</p><div class="preview-product-bottom"><b id="preview-price">{{ products[0].price_cents|brl if products else 'Preço' }}</b><button id="preview-button" type="button">+</button></div></div>
+            </article>
+          </div>
+          <div class="preview-cart">Ver carrinho <span>0</span></div>
+        </div>
+      </div>
+    </div>
+    <p class="muted preview-caption">A prévia usa a identidade e, quando disponíveis, os dados reais do seu cardápio.</p>
+  </div>
+  <div class="appearance-actions">
+    <form method="post" action="{{ url_for('restaurant.restore_customization') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="button secondary" type="submit">Restaurar tema original</button>
+    </form>
+    <a class="button secondary" target="_blank" rel="noopener" href="{{ url_for('menu.public_menu', slug=restaurant.slug) }}">Abrir cardápio publicado</a>
+  </div>
+</section>
+{% if plan_features.get('coupons') %}<section class="panel"><h2>Cupons de desconto</h2>
+  <form method="post" action="{{ url_for('restaurant.create_coupon') }}" class="inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="code" placeholder="EXEMPLO" required><input name="discount_percent" type="number" min="1" max="90" placeholder="% desconto" required><input name="expires_at" type="datetime-local" aria-label="Expiração do cupom"><button class="button small">Criar cupom</button></form>
+  {% for coupon in restaurant.coupons %}<p>{{ coupon.code }} · {{ coupon.discount_percent }}% <form method="post" class="inline" action="{{ url_for('restaurant.delete_coupon', coupon_id=coupon.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">Excluir</button></form></p>{% endfor %}
+</section>{% endif %}
+<section class="panel" id="pedidos">
+  <h2>Pedidos ativos</h2>
+  {% for order in active_orders %}
+  <article class="record">
+    <div class="record-head"><div><h3>Pedido #{{ order.id }} &middot; {{ order.status }}</h3><p class="muted">{{ order.created_at|local_datetime }} &middot; {{ order.customer_name }} &middot; {{ order.customer_phone }}</p></div><strong>{{ order.total_cents|brl }}</strong></div>
+    <p>{{ 'Entrega' if order.fulfillment == 'delivery' else 'Retirada' }}{% if order.address %} &middot; {{ order.address }}{% endif %} &middot; {{ order.payment_method }}</p>
+    <ul>{% for item in order.items %}<li>{{ item.quantity }}&times; {{ item.product }} ({{ item.unit_price_cents|brl }} cada){% if item.addons %} &middot; Adicionais: {{ item.addons|join(', ') }}{% endif %}{% if item.note %} &middot; {{ item.note }}{% endif %}</li>{% endfor %}</ul>
+    {% if order.notes %}<p>Observa&ccedil;&otilde;es: {{ order.notes }}</p>{% endif %}
+    <form method="post" action="{{ url_for('restaurant.update_order_status', order_id=order.id) }}" class="form-grid">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Status<select name="status">{% for status in order_statuses %}<option value="{{ status }}" {% if status == order.status %}selected{% endif %}>{{ status }}</option>{% endfor %}</select></label>
+      <button class="button" type="submit">Atualizar status</button>
+    </form>
+  </article>
+  {% else %}<p class="muted">N&atilde;o h&aacute; pedidos ativos.</p>{% endfor %}
+</section>
+<section class="panel" id="historico-pedidos">
+  <h2>Hist&oacute;rico de pedidos conclu&iacute;dos</h2>
+  {% for order in completed_orders %}
+  <details class="record order-history">
+    <summary>Pedido #{{ order.id }} &middot; {{ order.created_at|local_datetime }} &middot; {{ order.customer_name }} &middot; {{ order.total_cents|brl }}</summary>
+    <p>Status: {{ order.status }} &middot; {{ order.customer_phone }}</p>
+    <p>{{ 'Entrega' if order.fulfillment == 'delivery' else 'Retirada' }}{% if order.address %} &middot; {{ order.address }}{% endif %} &middot; {{ order.payment_method }}</p>
+    <ul>{% for item in order.items %}<li>{{ item.quantity }}&times; {{ item.product }} ({{ item.unit_price_cents|brl }} cada){% if item.addons %} &middot; Adicionais: {{ item.addons|join(', ') }}{% endif %}{% if item.note %} &middot; {{ item.note }}{% endif %}</li>{% endfor %}</ul>
+    {% if order.notes %}<p>Observa&ccedil;&otilde;es: {{ order.notes }}</p>{% endif %}
+  </details>
+  {% else %}<p class="muted">Nenhum pedido conclu&iacute;do ainda.</p>{% endfor %}
+</section>
+<section class="panel"><h2>Relatórios</h2>{% if plan_features.get('basic_reports') %}<a class="button secondary" href="{{ url_for('restaurant.reports') }}">Abrir relatórios</a>{% else %}<a class="button secondary" href="{{ url_for('billing.plans') }}">Ver plano Profissional para habilitar relatórios</a>{% endif %}</section>
+<section class="panel"><h2>Assinatura</h2><a class="button secondary" href="{{ url_for('billing.plans') }}">Gerenciar plano</a></section>
+<script>window.themePresets = {{ themes|tojson }};</script>
+<script src="{{ url_for('static', filename='theme-preview.js') }}" defer></script>
+<script src="{{ url_for('static', filename='dashboard.js') }}" defer></script>
+{% endblock %}

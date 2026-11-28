@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Auditoria{% endblock %}
+{% block content %}
+<h1>Auditoria administrativa</h1>
+<section class="panel table-wrap"><table><thead><tr><th>Data</th><th>Responsável</th><th>Ação</th><th>Alvo</th><th>Detalhes</th></tr></thead><tbody>
+{% for record in records %}<tr><td>{{ record.created_at }}</td><td>{{ record.actor.email if record.actor else 'Sistema' }}</td><td>{{ record.action }}</td><td>{{ record.target_type }} #{{ record.target_id }}</td><td><code>{{ record.details_json }}</code></td></tr>{% else %}<tr><td colspan="5">Sem registros.</td></tr>{% endfor %}
+</tbody></table></section>
+{% endblock %}

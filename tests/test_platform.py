@@ -1,0 +1,1700 @@
+import hashlib
+import hmac
+import json
+import os
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+from unittest.mock import Mock, call, patch
+
+from flask import request
+import requests
+from sqlalchemy import event
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.schema import CreateIndex
+
+from app import create_app
+from app.extensions import db
+from app.mercadopago_config import (
+    MercadoPagoConfigurationError,
+    resolve_mercadopago_credentials,
+)
+from app.models import (
+    MAX_PASSWORD_LENGTH,
+    MIN_PASSWORD_LENGTH,
+    Category,
+    Payment,
+    Plan,
+    Product,
+    Order,
+    Restaurant,
+    Subscription,
+    User,
+    WebhookEvent,
+)
+from app.permissions import can_access_menu, is_trial_active
+from app.restaurant import ORDER_STATUSES
+from app.billing import valid_signature
+from app.seed import seed_initial_data
+from app.themes import THEMES, normalize_theme
+
+_NO_PROVIDER_RESPONSE = object()
+
+
+class PlatformTestCase(unittest.TestCase):
+    def setUp(self):
+        self.app = create_app({
+            "TESTING": True,
+            "SECRET_KEY": "test-key-not-for-production-123456789",
+            "SQLALCHEMY_DATABASE_URI": "sqlite://",
+            "WTF_CSRF_ENABLED": False,
+            "MERCADOPAGO_ENVIRONMENT": "sandbox",
+            "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "",
+            "MERCADOPAGO_SANDBOX_WEBHOOK_SECRET": "webhook-test-secret",
+            "MERCADOPAGO_PRODUCTION_ACCESS_TOKEN": "",
+            "MERCADOPAGO_PRODUCTION_WEBHOOK_SECRET": "",
+            "SQLALCHEMY_ENGINE_OPTIONS": {"connect_args": {"timeout": 30}},
+        })
+        self.context = self.app.app_context()
+        self.context.push()
+        db.drop_all()
+        db.create_all()
+        seed_initial_data(self.app)
+        self.basic = Plan.query.filter_by(slug="basic").one()
+        self.restaurant = Restaurant.query.filter_by(slug="restaurante-demo").one()
+        self.restaurant.phone = "5511999999999"
+        self.category = Category(restaurant_id=self.restaurant.id, name="Lanches")
+        db.session.add(self.category)
+        db.session.flush()
+        self.product = Product(
+            restaurant_id=self.restaurant.id, category_id=self.category.id,
+            name="Hambúrguer", price_cents=2590,
+        )
+        db.session.add(self.product)
+        self.admin = User(email="admin@example.test", password="Correct-Horse-Battery-1", role="superadmin")
+        self.manager = User(
+            email="manager@example.test", password="Correct-Horse-Battery-2",
+            role="restaurant", restaurant_id=self.restaurant.id,
+        )
+        db.session.add_all([self.admin, self.manager])
+        db.session.commit()
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        db.session.remove()
+        db.drop_all()
+        self.context.pop()
+
+    def login(self, email, password):
+        return self.client.post("/entrar", data={"email": email, "password": password})
+
+    def create_partner(self, slug, plan, courtesy=False):
+        if not self.client.get_cookie("session"):
+            self.login("admin@example.test", "Correct-Horse-Battery-1")
+        return self.client.post("/admin/restaurantes", data={
+            "name": f"Restaurante {slug}",
+            "slug": slug,
+            "email": f"{slug}@example.test",
+            "password": "Another-Strong-Password-3",
+            "phone": "5511888888888",
+            "plan": plan,
+            "courtesy": "yes" if courtesy else "",
+        })
+
+    def signed_webhook_headers(self, timestamp, request_id, resource_id):
+        manifest = f"id:{resource_id.lower()};request-id:{request_id};ts:{timestamp};"
+        signature = hmac.new(
+            b"webhook-test-secret", manifest.encode(), hashlib.sha256,
+        ).hexdigest()
+        return {
+            "x-signature": f"ts={timestamp},v1={signature}",
+            "x-request-id": request_id,
+        }
+
+    def create_authorized_basic_subscription(self):
+        self.restaurant.access_override = None
+        self.restaurant.plan_id = self.basic.id
+        subscription = Subscription(
+            restaurant_id=self.restaurant.id,
+            plan_id=self.basic.id,
+            amount_cents=1990,
+            provider_id="preapproval-webhook",
+            status="authorized",
+            external_reference="external-webhook-reference",
+        )
+        db.session.add(subscription)
+        db.session.commit()
+        return subscription
+
+    def test_seed_has_exact_plans_and_courtesy_partner(self):
+        self.assertEqual(
+            [(plan.slug, plan.price_cents) for plan in Plan.query.order_by(Plan.price_cents).all()],
+            [("basic", 1990), ("professional", 3900), ("premium", 4900)],
+        )
+        self.assertTrue(self.restaurant.courtesy)
+        self.assertEqual(self.restaurant.access_override, "free")
+        self.assertEqual(self.restaurant.plan.slug, "premium")
+        self.assertTrue(can_access_menu(self.restaurant))
+
+    def test_sandbox_credentials_require_explicit_sandbox_pair(self):
+        config = {
+            "MERCADOPAGO_ENVIRONMENT": "sandbox",
+            "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token",
+            "MERCADOPAGO_SANDBOX_WEBHOOK_SECRET": "test-webhook-secret",
+        }
+        self.assertEqual(
+            resolve_mercadopago_credentials(config),
+            ("APP_USR-test-token", "test-webhook-secret"),
+        )
+
+    def test_production_credentials_require_explicit_production_pair(self):
+        config = {
+            "MERCADOPAGO_ENVIRONMENT": "production",
+            "MERCADOPAGO_PRODUCTION_ACCESS_TOKEN": "APP_USR-production-token",
+            "MERCADOPAGO_PRODUCTION_WEBHOOK_SECRET": "production-webhook-secret",
+        }
+        self.assertEqual(
+            resolve_mercadopago_credentials(config),
+            ("APP_USR-production-token", "production-webhook-secret"),
+        )
+
+    def test_missing_or_invalid_mercado_pago_environment_is_rejected(self):
+        for config in (
+            {},
+            {"MERCADOPAGO_ENVIRONMENT": ""},
+            {"MERCADOPAGO_ENVIRONMENT": "prod"},
+        ):
+            with self.subTest(config=config):
+                with self.assertRaises(MercadoPagoConfigurationError):
+                    resolve_mercadopago_credentials(config)
+
+    def test_selected_environment_uses_its_credentials_when_both_pairs_are_configured(self):
+        config = {
+            "MERCADOPAGO_ENVIRONMENT": "sandbox",
+            "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token",
+            "MERCADOPAGO_SANDBOX_WEBHOOK_SECRET": "test-webhook-secret",
+            "MERCADOPAGO_PRODUCTION_ACCESS_TOKEN": "APP_USR-production-token",
+            "MERCADOPAGO_PRODUCTION_WEBHOOK_SECRET": "production-webhook-secret",
+        }
+        self.assertEqual(
+            resolve_mercadopago_credentials(config),
+            ("APP_USR-test-token", "test-webhook-secret"),
+        )
+        config["MERCADOPAGO_ENVIRONMENT"] = "production"
+        self.assertEqual(
+            resolve_mercadopago_credentials(config),
+            ("APP_USR-production-token", "production-webhook-secret"),
+        )
+
+    def test_legacy_or_mixed_environment_credentials_are_rejected(self):
+        with self.assertRaises(MercadoPagoConfigurationError):
+            resolve_mercadopago_credentials({
+                "MERCADOPAGO_ENVIRONMENT": "sandbox",
+                "MERCADOPAGO_ACCESS_TOKEN": "legacy-token",
+            })
+
+    def test_selected_environment_requires_both_nonempty_string_credentials(self):
+        for config in (
+            {
+                "MERCADOPAGO_ENVIRONMENT": "sandbox",
+                "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "test-token",
+            },
+            {
+                "MERCADOPAGO_ENVIRONMENT": "sandbox",
+                "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": None,
+                "MERCADOPAGO_SANDBOX_WEBHOOK_SECRET": "test-secret",
+            },
+            {
+                "MERCADOPAGO_ENVIRONMENT": "sandbox",
+                "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": " ",
+                "MERCADOPAGO_SANDBOX_WEBHOOK_SECRET": "test-secret",
+            },
+        ):
+            with self.subTest(config=config):
+                with self.assertRaises(MercadoPagoConfigurationError):
+                    resolve_mercadopago_credentials(config)
+
+    def test_partial_unique_subscription_index_compiles_for_sqlite_and_postgresql(self):
+        index = next(
+            index for index in Subscription.__table__.indexes
+            if index.name == "uq_subscription_open_per_restaurant"
+        )
+        sqlite_ddl = str(CreateIndex(index).compile(dialect=sqlite.dialect()))
+        postgres_ddl = str(CreateIndex(index).compile(dialect=postgresql.dialect()))
+        for ddl in (sqlite_ddl, postgres_ddl):
+            self.assertIn("CREATE UNIQUE INDEX", ddl)
+            self.assertIn("WHERE status IN ('pending', 'authorized', 'paused')", ddl)
+
+    def test_official_prices_are_fixed_in_code_and_displayed_consistently(self):
+        official_prices = {"basic": 1990, "professional": 3900, "premium": 4900}
+        for slug, price_cents in official_prices.items():
+            plan = Plan.query.filter_by(slug=slug).one()
+            plan.price_cents = 1
+            self.assertEqual(plan.official_price_cents, price_cents)
+        db.session.commit()
+
+        home_page = self.client.get("/")
+        self.assertEqual(home_page.status_code, 200)
+        for price in ("R$ 19,90", "R$ 39,00", "R$ 49,00"):
+            self.assertIn(price.encode(), home_page.data)
+
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        billing_page = self.client.get("/cobranca/")
+        self.assertEqual(billing_page.status_code, 200)
+        for price in ("R$ 19,90", "R$ 39,00", "R$ 49,00"):
+            self.assertIn(price.encode(), billing_page.data)
+
+        self.client.post("/sair")
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+        admin_page = self.client.get("/admin/")
+        self.assertEqual(admin_page.status_code, 200)
+        for price in ("R$ 19,90", "R$ 39,00", "R$ 49,00"):
+            self.assertIn(price.encode(), admin_page.data)
+        self.assertNotIn(b'name="price"', admin_page.data)
+
+    def test_unmapped_plan_price_does_not_break_pages_or_allow_checkout(self):
+        custom = Plan(
+            slug="custom", name="Plano legado", price_cents=1234,
+            product_limit=None, category_limit=None, features_json="{}",
+        )
+        db.session.add(custom)
+        db.session.commit()
+        self.assertIsNone(custom.official_price_cents)
+
+        home_page = self.client.get("/")
+        self.assertEqual(home_page.status_code, 200)
+        self.assertIn(b"Plano legado", home_page.data)
+        self.assertIn(b"Pre\xc3\xa7o n\xc3\xa3o configurado", home_page.data)
+
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        billing_page = self.client.get("/cobranca/")
+        self.assertEqual(billing_page.status_code, 200)
+        self.assertIn(b"Plano legado", billing_page.data)
+        self.assertNotIn(b"Assinar Plano legado", billing_page.data)
+        with patch.dict(self.app.config, {
+            "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token",
+        }):
+            with patch("app.billing.requests.post") as create_preapproval:
+                response = self.client.post("/cobranca/checkout", data={"plan": "custom"})
+        self.assertEqual(response.status_code, 400)
+        create_preapproval.assert_not_called()
+        self.assertEqual(Subscription.query.count(), 0)
+
+        self.client.post("/sair")
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+        admin_page = self.client.get("/admin/")
+        self.assertEqual(admin_page.status_code, 200)
+        self.assertIn(b"Plano legado", admin_page.data)
+        self.assertIn(b"N\xc3\xa3o configurado", admin_page.data)
+
+    def test_manipulated_admin_request_cannot_change_plan_price_or_other_records(self):
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+        plan = Plan.query.filter_by(slug="basic").one()
+        original_price = plan.price_cents
+        counts = {
+            model.__name__: model.query.count()
+            for model in (Restaurant, User, Product, Order, Payment, Subscription)
+        }
+        response = self.client.post(f"/admin/planos/{plan.id}", data={
+            "price": "0.01",
+            "product_limit": "999",
+            "category_limit": "999",
+        })
+        self.assertEqual(response.status_code, 400)
+        db.session.refresh(plan)
+        self.assertEqual(plan.price_cents, original_price)
+        self.assertEqual(
+            {
+                model.__name__: model.query.count()
+                for model in (Restaurant, User, Product, Order, Payment, Subscription)
+            },
+            counts,
+        )
+        self.assertTrue(self.restaurant.courtesy)
+        self.assertIsNone(self.restaurant.trial_started_at)
+        self.assertIsNone(self.restaurant.trial_ends_at)
+
+    def test_checkout_sends_official_price_to_mercado_pago(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        premium = Plan.query.filter_by(slug="premium").one()
+        premium.price_cents = 1
+        db.session.commit()
+        provider_response = Mock()
+        provider_response.json.return_value = {
+            "id": "preapproval-official-price",
+            "init_point": "https://www.mercadopago.com.br/subscriptions/checkout",
+        }
+        with patch.dict(self.app.config, {
+            "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token",
+            "MERCADOPAGO_PRODUCTION_ACCESS_TOKEN": "APP_USR-production-token",
+            "MERCADOPAGO_PRODUCTION_WEBHOOK_SECRET": "production-webhook-secret",
+        }):
+            with patch("app.billing.requests.post", return_value=provider_response) as create_preapproval:
+                response = self.client.post("/cobranca/checkout", data={"plan": "premium"})
+
+        self.assertEqual(response.status_code, 303)
+        payload = create_preapproval.call_args.kwargs["json"]
+        self.assertEqual(payload["auto_recurring"]["transaction_amount"], 49.0)
+        self.assertEqual(
+            create_preapproval.call_args.kwargs["headers"]["Authorization"],
+            "Bearer APP_USR-test-token",
+        )
+        subscription = Subscription.query.filter_by(provider_id="preapproval-official-price").one()
+        self.assertEqual(subscription.amount_cents, 4900)
+
+    def test_invalid_provider_checkout_url_is_not_saved_or_redirected(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        provider_response = Mock()
+        provider_response.json.return_value = {
+            "id": "preapproval-invalid-url",
+            "init_point": "https://attacker.example/checkout",
+        }
+        with patch.dict(self.app.config, {"MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token"}):
+            with patch("app.billing.requests.post", return_value=provider_response) as create_preapproval:
+                first_response = self.client.post("/cobranca/checkout", data={"plan": "basic"})
+                second_response = self.client.post("/cobranca/checkout", data={"plan": "basic"})
+
+        self.assertEqual(first_response.status_code, 502)
+        self.assertEqual(second_response.status_code, 502)
+        self.assertNotIn("Location", first_response.headers)
+        self.assertNotIn("Location", second_response.headers)
+        create_preapproval.assert_called_once()
+        subscription = Subscription.query.filter_by(
+            provider_id="preapproval-invalid-url",
+        ).one()
+        self.assertIsNone(subscription.checkout_url)
+
+    def test_checkout_preserves_existing_subscription_amount(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        professional = Plan.query.filter_by(slug="professional").one()
+        subscription = Subscription(
+            restaurant_id=self.restaurant.id,
+            plan_id=professional.id,
+            amount_cents=1234,
+            status="pending",
+            external_reference="existing-pending-subscription",
+        )
+        db.session.add(subscription)
+        db.session.commit()
+        provider_response = Mock()
+        provider_response.json.return_value = {
+            "id": "preapproval-existing-amount",
+            "init_point": "https://www.mercadopago.com.br/subscriptions/checkout",
+        }
+        with patch.dict(self.app.config, {"MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token"}):
+            with patch("app.billing.requests.post", return_value=provider_response) as create_preapproval:
+                response = self.client.post("/cobranca/checkout", data={"plan": "professional"})
+
+        self.assertEqual(response.status_code, 303)
+        payload = create_preapproval.call_args.kwargs["json"]
+        self.assertEqual(payload["auto_recurring"]["transaction_amount"], 12.34)
+        db.session.refresh(subscription)
+        self.assertEqual(subscription.amount_cents, 1234)
+
+    def test_pending_checkout_is_reused_without_creating_another_preapproval(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        professional = Plan.query.filter_by(slug="professional").one()
+        subscription = Subscription(
+            restaurant_id=self.restaurant.id,
+            plan_id=professional.id,
+            amount_cents=3900,
+            provider_id="existing-preapproval",
+            status="pending",
+            checkout_url="https://www.mercadopago.com.br/subscriptions/existing",
+            external_reference="existing-pending-checkout",
+        )
+        db.session.add(subscription)
+        db.session.commit()
+
+        with patch.dict(self.app.config, {"MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token"}):
+            with patch("app.billing.requests.post") as create_preapproval:
+                response = self.client.post("/cobranca/checkout", data={"plan": "professional"})
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["Location"], subscription.checkout_url)
+        create_preapproval.assert_not_called()
+        self.assertEqual(Subscription.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
+
+    def test_authorized_subscription_blocks_duplicate_and_plan_switch(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        professional = Plan.query.filter_by(slug="professional").one()
+        subscription = Subscription(
+            restaurant_id=self.restaurant.id,
+            plan_id=professional.id,
+            amount_cents=3900,
+            provider_id="authorized-preapproval",
+            status="authorized",
+            external_reference="authorized-subscription",
+        )
+        db.session.add(subscription)
+        db.session.commit()
+
+        with patch.dict(self.app.config, {"MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token"}):
+            with patch("app.billing.requests.post") as create_preapproval:
+                same_plan = self.client.post("/cobranca/checkout", data={"plan": "professional"})
+                other_plan = self.client.post("/cobranca/checkout", data={"plan": "premium"})
+
+        self.assertEqual(same_plan.status_code, 409)
+        self.assertEqual(other_plan.status_code, 409)
+        create_preapproval.assert_not_called()
+        db.session.refresh(subscription)
+        self.assertEqual(subscription.status, "authorized")
+        self.assertEqual(subscription.amount_cents, 3900)
+        self.assertEqual(Subscription.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
+
+    def test_different_restaurants_can_create_independent_subscriptions(self):
+        self.create_partner("second-billing-restaurant", "basic")
+        self.client.post("/sair")
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+
+        created_preapproval_ids = iter(("provider-1", "provider-2"))
+
+        def create_preapproval(*args, **kwargs):
+            response = Mock()
+            response.raise_for_status.return_value = None
+            response.json.return_value = {
+                "id": next(created_preapproval_ids),
+                "init_point": "https://www.mercadopago.com.br/subscriptions/checkout",
+            }
+            return response
+
+        with patch.dict(self.app.config, {"MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token"}):
+            with patch("app.billing.requests.post", side_effect=create_preapproval) as provider:
+                first_response = self.client.post(
+                    "/cobranca/checkout", data={"plan": "professional"},
+                )
+                self.client.post("/sair")
+                self.login("second-billing-restaurant@example.test", "Another-Strong-Password-3")
+                second_response = self.client.post(
+                    "/cobranca/checkout", data={"plan": "professional"},
+                )
+
+        self.assertEqual([first_response.status_code, second_response.status_code], [303, 303])
+        self.assertEqual(provider.call_count, 2)
+        subscriptions = Subscription.query.order_by(Subscription.restaurant_id).all()
+        self.assertEqual(len(subscriptions), 2)
+        self.assertEqual(len({subscription.restaurant_id for subscription in subscriptions}), 2)
+
+    def test_simultaneous_checkouts_create_one_subscription_and_share_idempotency_key(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = (Path(temp_dir) / "concurrent-checkout.db").as_posix()
+            app = create_app({
+                "TESTING": True,
+                "SECRET_KEY": "concurrency-test-secret-key-at-least-32",
+                "SQLALCHEMY_DATABASE_URI": f"sqlite:///{database_path}",
+                "WTF_CSRF_ENABLED": False,
+                "MERCADOPAGO_ENVIRONMENT": "sandbox",
+                "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token",
+                "MERCADOPAGO_SANDBOX_WEBHOOK_SECRET": "webhook-test-secret",
+                "MERCADOPAGO_PRODUCTION_ACCESS_TOKEN": "",
+                "MERCADOPAGO_PRODUCTION_WEBHOOK_SECRET": "",
+            })
+            with app.app_context():
+                db.create_all()
+                seed_initial_data(app)
+                plan = Plan.query.filter_by(slug="professional").one()
+                restaurant = Restaurant(
+                    name="Concorrência",
+                    slug="concorrencia",
+                    plan_id=plan.id,
+                    phone="5511888888888",
+                )
+                db.session.add(restaurant)
+                db.session.flush()
+                restaurant_id = restaurant.id
+                db.session.add(User(
+                    email="concurrent-manager@example.test",
+                    password="Another-Strong-Password-3",
+                    role="restaurant",
+                    restaurant_id=restaurant.id,
+                ))
+                db.session.commit()
+
+            barrier = threading.Barrier(2)
+
+            def wait_before_insert(mapper, connection, target):
+                if target.restaurant_id == restaurant_id:
+                    barrier.wait(timeout=15)
+
+            event.listen(Subscription, "before_insert", wait_before_insert)
+            try:
+                clients = []
+                for _ in range(2):
+                    client = app.test_client()
+                    login = client.post("/entrar", data={
+                        "email": "concurrent-manager@example.test",
+                        "password": "Another-Strong-Password-3",
+                    })
+                    self.assertEqual(login.status_code, 302)
+                    clients.append(client)
+
+                def provider_response(*args, **kwargs):
+                    response = Mock()
+                    response.raise_for_status.return_value = None
+                    response.json.return_value = {
+                        "id": "concurrent-preapproval",
+                        "init_point": "https://www.mercadopago.com.br/subscriptions/checkout",
+                    }
+                    return response
+
+                with patch("app.billing.requests.post", side_effect=provider_response) as provider:
+                    with ThreadPoolExecutor(max_workers=2) as executor:
+                        responses = list(executor.map(
+                            lambda client: client.post(
+                                "/cobranca/checkout",
+                                data={"plan": "professional"},
+                            ),
+                            clients,
+                        ))
+                self.assertTrue(all(response.status_code == 303 for response in responses))
+                self.assertGreaterEqual(provider.call_count, 1)
+                idempotency_keys = {
+                    call.kwargs["headers"]["X-Idempotency-Key"]
+                    for call in provider.call_args_list
+                }
+                self.assertEqual(len(idempotency_keys), 1)
+                with app.app_context():
+                    subscriptions = Subscription.query.filter_by(
+                        restaurant_id=restaurant_id,
+                    ).all()
+                    self.assertEqual(len(subscriptions), 1)
+            finally:
+                event.remove(Subscription, "before_insert", wait_before_insert)
+                with app.app_context():
+                    db.session.remove()
+                    db.engine.dispose()
+
+    def test_plan_price_sync_changes_only_plan_rows(self):
+        basic = Plan.query.filter_by(slug="basic").one()
+        basic.price_cents = 1
+        subscription = Subscription(
+            restaurant_id=self.restaurant.id,
+            plan_id=basic.id,
+            amount_cents=1777,
+            provider_id="existing-provider-subscription",
+            status="authorized",
+            external_reference="existing-provider-reference",
+        )
+        db.session.add(subscription)
+        db.session.flush()
+        payment = Payment(
+            provider_id="existing-provider-payment",
+            restaurant_id=self.restaurant.id,
+            subscription_id=subscription.id,
+            amount_cents=1777,
+            status="approved",
+        )
+        db.session.add(payment)
+        db.session.commit()
+
+        result = self.app.test_cli_runner().invoke(args=["sync-plan-prices"])
+        self.assertEqual(result.exit_code, 0, result.output or repr(result.exception))
+        db.session.refresh(basic)
+        db.session.refresh(subscription)
+        db.session.refresh(payment)
+        self.assertEqual(basic.price_cents, 1990)
+        self.assertEqual(subscription.amount_cents, 1777)
+        self.assertEqual(subscription.status, "authorized")
+        self.assertEqual(payment.amount_cents, 1777)
+        self.assertEqual(payment.status, "approved")
+
+    def test_new_premium_partner_gets_exactly_two_days_of_trial_and_premium_features(self):
+        self.create_partner("trial-premium", "premium")
+        partner = Restaurant.query.filter_by(slug="trial-premium").one()
+        self.assertEqual(partner.trial_ends_at - partner.trial_started_at, timedelta(days=2))
+        self.assertTrue(can_access_menu(partner))
+        self.assertTrue(is_trial_active(partner, now=partner.trial_ends_at - timedelta(microseconds=1)))
+        self.assertFalse(is_trial_active(partner, now=partner.trial_ends_at))
+        self.assertTrue(partner.plan.features["advanced_customization"])
+        admin_page = self.client.get("/admin/")
+        self.assertIn("teste Premium até".encode(), admin_page.data)
+        self.client.post("/sair")
+        self.login("trial-premium@example.test", "Another-Strong-Password-3")
+        restaurant_page = self.client.get("/painel/")
+        self.assertIn("Teste gratuito Premium ativo até".encode(), restaurant_page.data)
+
+    def test_premium_trial_grants_access_before_expiry(self):
+        self.create_partner("trial-current", "premium")
+        partner = Restaurant.query.filter_by(slug="trial-current").one()
+        self.assertTrue(can_access_menu(partner))
+
+    def test_expired_premium_trial_without_payment_blocks_public_menu(self):
+        self.create_partner("trial-expired", "premium")
+        partner = Restaurant.query.filter_by(slug="trial-expired").one()
+        partner.trial_started_at = datetime.now(timezone.utc) - timedelta(days=3)
+        partner.trial_ends_at = datetime.now(timezone.utc) - timedelta(days=1)
+        db.session.commit()
+        self.assertFalse(can_access_menu(partner))
+        self.assertEqual(self.client.get("/trial-expired").status_code, 404)
+
+    def test_expired_premium_trial_keeps_access_with_authorized_subscription_and_approved_payment(self):
+        self.create_partner("trial-paid", "premium")
+        partner = Restaurant.query.filter_by(slug="trial-paid").one()
+        partner.trial_started_at = datetime.now(timezone.utc) - timedelta(days=3)
+        partner.trial_ends_at = datetime.now(timezone.utc) - timedelta(days=1)
+        subscription = Subscription(
+            restaurant_id=partner.id, plan_id=partner.plan_id, amount_cents=4900,
+            status="authorized", external_reference="trial-paid-subscription",
+        )
+        db.session.add(subscription)
+        db.session.flush()
+        db.session.add(Payment(
+            provider_id="trial-paid-payment", restaurant_id=partner.id,
+            subscription_id=subscription.id, amount_cents=4900, currency="BRL",
+            status="approved", approved_at=datetime.now(timezone.utc),
+        ))
+        db.session.commit()
+        self.assertTrue(can_access_menu(partner))
+
+    def test_basic_and_professional_new_partners_do_not_receive_trials(self):
+        for slug, plan in (("trial-basic", "basic"), ("trial-pro", "professional")):
+            self.create_partner(slug, plan)
+            partner = Restaurant.query.filter_by(slug=slug).one()
+            self.assertIsNone(partner.trial_started_at)
+            self.assertIsNone(partner.trial_ends_at)
+            self.assertFalse(can_access_menu(partner))
+
+    def test_demo_restaurant_courtesy_has_no_trial_and_remains_accessible(self):
+        self.assertTrue(self.restaurant.courtesy)
+        self.assertIsNone(self.restaurant.trial_started_at)
+        self.assertIsNone(self.restaurant.trial_ends_at)
+        self.assertTrue(can_access_menu(self.restaurant))
+
+    def test_manual_block_takes_precedence_over_active_premium_trial(self):
+        self.create_partner("trial-blocked", "premium")
+        partner = Restaurant.query.filter_by(slug="trial-blocked").one()
+        partner.access_override = "blocked"
+        db.session.commit()
+        self.assertFalse(can_access_menu(partner))
+
+    def test_plan_changes_do_not_restart_or_grant_a_trial(self):
+        self.create_partner("trial-no-reset", "premium")
+        partner = Restaurant.query.filter_by(slug="trial-no-reset").one()
+        original_start, original_end = partner.trial_started_at, partner.trial_ends_at
+        for plan in ("basic", "premium"):
+            self.client.post(f"/admin/restaurantes/{partner.id}", data={
+                "name": partner.name, "slug": partner.slug, "phone": partner.phone,
+                "plan": plan, "access_override": "", "is_active": "yes",
+            })
+            db.session.refresh(partner)
+            self.assertEqual(partner.trial_started_at, original_start)
+            self.assertEqual(partner.trial_ends_at, original_end)
+
+    def test_trial_access_is_isolated_between_restaurants(self):
+        self.create_partner("trial-tenant-a", "premium")
+        self.create_partner("trial-tenant-b", "premium")
+        first = Restaurant.query.filter_by(slug="trial-tenant-a").one()
+        second = Restaurant.query.filter_by(slug="trial-tenant-b").one()
+        second.trial_started_at = datetime.now(timezone.utc) - timedelta(days=3)
+        second.trial_ends_at = datetime.now(timezone.utc) - timedelta(days=1)
+        first_sub = Subscription(
+            restaurant_id=first.id, plan_id=first.plan_id, amount_cents=4900,
+            status="authorized", external_reference="tenant-a-subscription",
+        )
+        second_sub = Subscription(
+            restaurant_id=second.id, plan_id=second.plan_id, amount_cents=4900,
+            status="authorized", external_reference="tenant-b-subscription",
+        )
+        db.session.add_all([first_sub, second_sub])
+        db.session.flush()
+        db.session.add(Payment(
+            provider_id="tenant-a-payment", restaurant_id=first.id,
+            subscription_id=first_sub.id, amount_cents=4900, currency="BRL",
+            status="approved", approved_at=datetime.now(timezone.utc),
+        ))
+        db.session.commit()
+        self.assertTrue(can_access_menu(first))
+        self.assertFalse(can_access_menu(second))
+
+    def test_manual_admin_override_precedes_payment_state(self):
+        self.restaurant.access_override = "blocked"
+        db.session.commit()
+        self.assertFalse(can_access_menu(self.restaurant))
+        self.restaurant.access_override = "free"
+        self.restaurant.is_active = True
+        db.session.commit()
+        self.assertTrue(can_access_menu(self.restaurant))
+
+    def test_menu_requires_confirmed_subscription_payment_in_automatic_mode(self):
+        self.restaurant.access_override = None
+        self.restaurant.plan_id = self.basic.id
+        subscription = Subscription(
+            restaurant_id=self.restaurant.id, plan_id=self.basic.id,
+            amount_cents=1990, status="authorized", external_reference="external-ref-1",
+        )
+        db.session.add(subscription)
+        db.session.commit()
+        self.assertFalse(can_access_menu(self.restaurant))
+        db.session.add(Payment(
+            provider_id="payment-1", restaurant_id=self.restaurant.id,
+            subscription_id=subscription.id, amount_cents=1990, status="approved",
+            approved_at=datetime.now(timezone.utc),
+        ))
+        db.session.commit()
+        self.assertTrue(can_access_menu(self.restaurant))
+        payment = Payment.query.filter_by(provider_id="payment-1").one()
+        payment.approved_at = datetime(2020, 1, 1, tzinfo=timezone.utc)
+        db.session.commit()
+        self.assertFalse(can_access_menu(self.restaurant))
+
+    def test_order_uses_server_price_and_records_order(self):
+        payload = {
+            "idempotency_key": "5968f602-342c-41e4-90ea-4246cdb5a811",
+            "customer_name": "Cliente",
+            "customer_phone": "11987654321",
+            "fulfillment": "delivery",
+            "address": "Rua Um, 10",
+            "payment_method": "Pix",
+            "items": [{"product_id": self.product.id, "quantity": 2, "unit_price": 1}],
+        }
+        response = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/pedidos", json=payload)
+        self.assertEqual(response.status_code, 200)
+        order = self.restaurant.orders[0]
+        self.assertEqual(order.total_cents, 5180)
+        self.assertEqual(order.status, "Aguardando confirmação")
+        self.assertEqual(order.customer_name, "Cliente")
+        self.assertEqual(order.customer_phone, "11987654321")
+        whatsapp_url = response.get_json()["whatsapp_url"]
+        self.assertIn("wa.me/5511999999999", whatsapp_url)
+        message = parse_qs(urlparse(whatsapp_url).query)["text"][0]
+        self.assertIn(f"#{order.id}", message)
+        self.assertIn("Cliente: Cliente", message)
+        self.assertIn(f"2x {self.product.name}", message)
+        self.assertIn("R$ 25,90", message)
+        self.assertIn("Total: R$ 51,80", message)
+        duplicate = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/pedidos", json=payload)
+        self.assertEqual(duplicate.status_code, 200)
+        self.assertEqual(duplicate.get_json()["order_id"], order.id)
+        self.assertEqual(Order.query.count(), 1)
+
+    def test_restaurant_dashboard_shows_and_updates_its_orders(self):
+        order = Order(
+            restaurant_id=self.restaurant.id, idempotency_key="8758c9f0-d3e2-4e8b-9985-c51dd664a10e",
+            customer_name="Cliente Painel", customer_phone="11987654321", fulfillment="pickup",
+            payment_method="Pix", items_json=json.dumps([{"product": self.product.name, "quantity": 1,
+                "unit_price_cents": self.product.price_cents, "addons": [], "note": ""}], ensure_ascii=False),
+            subtotal_cents=2590, total_cents=2590,
+        )
+        db.session.add(order)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post(f"/painel/pedidos/{order.id}/status", data={"status": ORDER_STATUSES[1]})
+        self.assertEqual(response.status_code, 302)
+        page = self.client.get("/painel/")
+        active_section = page.data.split(b'<section class="panel" id="pedidos">', 1)[1].split(b"</section>", 1)[0]
+        self.assertIn(f"#{order.id}".encode(), active_section)
+
+        self.client.post(f"/painel/pedidos/{order.id}/status", data={"status": ORDER_STATUSES[2]})
+        page = self.client.get("/painel/")
+        active_section = page.data.split(b'<section class="panel" id="pedidos">', 1)[1].split(b"</section>", 1)[0]
+        self.assertIn(f"#{order.id}".encode(), active_section)
+
+        self.client.post(f"/painel/pedidos/{order.id}/status", data={"status": ORDER_STATUSES[4]})
+        db.session.refresh(order)
+        self.assertEqual(order.status, ORDER_STATUSES[4])
+        page = self.client.get("/painel/")
+        active_section = page.data.split(b'<section class="panel" id="pedidos">', 1)[1].split(b"</section>", 1)[0]
+        history_section = page.data.split(b'<section class="panel" id="historico-pedidos">', 1)[1].split(b"</section>", 1)[0]
+        self.assertNotIn(f"#{order.id}".encode(), active_section)
+        self.assertIn(f"#{order.id}".encode(), history_section)
+        self.assertIn(b"Cliente Painel", history_section)
+        self.assertIn(self.product.name.encode(), history_section)
+
+    def test_restaurant_cannot_view_or_update_another_restaurants_order(self):
+        other = Restaurant(name="Outro", slug="outro", plan_id=self.basic.id, access_override="free")
+        db.session.add(other)
+        db.session.flush()
+        order = Order(
+            restaurant_id=other.id, customer_name="Cliente Privado do Outro", customer_phone="11987654321",
+            fulfillment="pickup", payment_method="Pix", items_json="[]", subtotal_cents=0, total_cents=0,
+            status=ORDER_STATUSES[4],
+        )
+        db.session.add(order)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        page = self.client.get("/painel/")
+        history_section = page.data.split(b'<section class="panel" id="historico-pedidos">', 1)[1].split(b"</section>", 1)[0]
+        self.assertNotIn(b"Cliente Privado do Outro", history_section)
+        response = self.client.post(f"/painel/pedidos/{order.id}/status", data={"status": ORDER_STATUSES[4]})
+        self.assertEqual(response.status_code, 404)
+
+    def test_quote_returns_server_calculated_total(self):
+        response = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
+            "fulfillment": "delivery",
+            "items": [{"product_id": self.product.id, "quantity": 2, "unit_price": 1}],
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["total_cents"], 5180)
+
+    def test_order_rejects_products_from_another_restaurant(self):
+        other = Restaurant(name="Outro", slug="outro", plan_id=self.basic.id, access_override="free")
+        db.session.add(other)
+        db.session.flush()
+        category = Category(restaurant_id=other.id, name="Bebidas")
+        db.session.add(category)
+        db.session.flush()
+        product = Product(restaurant_id=other.id, category_id=category.id, name="Suco", price_cents=1000)
+        db.session.add(product)
+        db.session.commit()
+        response = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/pedidos", json={
+            "customer_name": "Cliente", "customer_phone": "11987654321",
+            "fulfillment": "delivery", "address": "Rua Um", "payment_method": "Pix",
+            "items": [{"product_id": product.id, "quantity": 1}],
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(len(self.restaurant.orders), 0)
+
+    def test_basic_plan_cannot_exceed_category_limit(self):
+        self.restaurant.plan_id = self.basic.id
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        for number in range(2, 6):
+            db.session.add(Category(restaurant_id=self.restaurant.id, name=f"Categoria {number}"))
+        db.session.commit()
+        response = self.client.post("/painel/categorias", data={"name": "Categoria 6"})
+        self.assertEqual(response.status_code, 403)
+
+    def test_restaurant_manager_cannot_open_admin_panel(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        self.assertEqual(self.client.get("/admin/").status_code, 403)
+
+    def test_admin_restaurant_and_public_pages_render(self):
+        self.assertEqual(self.client.get("/").status_code, 200)
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        self.assertEqual(self.client.get("/painel/").status_code, 200)
+        self.assertEqual(self.client.get("/restaurante-demo").status_code, 200)
+        self.assertEqual(self.client.get("/cobranca/").status_code, 200)
+        self.client.post("/sair")
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+        self.assertEqual(self.client.get("/admin/").status_code, 200)
+
+    def test_six_themes_and_light_dark_mode_persist_to_public_menu(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        for key, definition in THEMES.items():
+            response = self.client.post("/painel/personalizacao/paleta", data={
+                "preset": key,
+                "mode": "dark" if key == "modern-dark" else "light",
+            })
+            self.assertEqual(response.status_code, 302)
+            saved = normalize_theme(json.loads(self.restaurant.theme_json))
+            self.assertEqual(saved["preset"], key)
+            self.assertEqual(saved["mode"], "dark" if key == "modern-dark" else "light")
+            page = self.client.get("/restaurante-demo")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(f'data-preset="{key}"'.encode(), page.data)
+            self.assertIn(f"--menu-primary:{definition['primary']};".encode(), page.data)
+
+        self.client.post("/painel/personalizacao/paleta", data={
+            "preset": "elegant",
+            "mode": "dark",
+        })
+        dark_theme = normalize_theme(json.loads(self.restaurant.theme_json))
+        self.assertEqual(dark_theme["mode"], "dark")
+        self.assertEqual(dark_theme["background"], "#121917")
+        dark_page = self.client.get("/restaurante-demo")
+        self.assertIn(b'data-mode="dark"', dark_page.data)
+        self.assertIn(b"--menu-background:#121917;", dark_page.data)
+        self.client.get("/restaurante-demo")
+        self.assertEqual(
+            normalize_theme(json.loads(self.restaurant.theme_json))["background"],
+            "#121917",
+        )
+
+    def test_existing_legacy_theme_colors_are_preserved(self):
+        legacy = {
+            "primary": "#24324A",
+            "background": "#F1F3F8",
+            "card": "#FFFFFF",
+            "button": "#24324A",
+        }
+        self.restaurant.theme_json = json.dumps(legacy)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        page = self.client.get("/restaurante-demo")
+        self.assertIn(b'data-preset="modern-dark"', page.data)
+        self.assertIn(b'data-mode="light"', page.data)
+        self.assertIn(b"--menu-background:#F1F3F8;", page.data)
+        self.assertIn(b"--menu-primary:#24324A;", page.data)
+
+    def test_custom_appearance_is_plan_gated_and_isolated_per_restaurant(self):
+        other = Restaurant(
+            name="Outro Restaurante", slug="outro-restaurante",
+            plan_id=self.basic.id, access_override="free",
+        )
+        db.session.add(other)
+        db.session.flush()
+        other_user = User(
+            email="other-manager@example.test", password="Correct-Horse-Battery-3",
+            role="restaurant", restaurant_id=other.id,
+        )
+        db.session.add(other_user)
+        self.restaurant.plan_id = Plan.query.filter_by(slug="professional").one().id
+        db.session.commit()
+
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/personalizacao", data={
+            "preset": "gourmet",
+            "mode": "dark",
+            "primary": "#123456",
+            "secondary": "#234567",
+            "background": "#111111",
+            "text": "#EEEEEE",
+            "button": "#345678",
+            "highlight": "#F0B050",
+            "card": "#222222",
+            "logo_url": "",
+        })
+        self.assertEqual(response.status_code, 302)
+        ponto_theme = normalize_theme(json.loads(self.restaurant.theme_json))
+        self.assertEqual(ponto_theme["primary"], "#123456")
+        self.assertEqual(ponto_theme["mode"], "dark")
+
+        self.client.post("/sair")
+        self.login("other-manager@example.test", "Correct-Horse-Battery-3")
+        rejected = self.client.post("/painel/personalizacao", data={
+            "preset": "modern-light",
+            "mode": "light",
+            "primary": "#000000",
+            "secondary": "#000000",
+            "background": "#FFFFFF",
+            "text": "#000000",
+            "button": "#000000",
+            "highlight": "#FFFFFF",
+            "card": "#FFFFFF",
+        })
+        self.assertEqual(rejected.status_code, 403)
+        other_theme = normalize_theme(json.loads(other.theme_json))
+        self.assertEqual(other_theme["preset"], "modern-light")
+        self.assertNotEqual(other_theme["primary"], ponto_theme["primary"])
+        self.assertEqual(
+            normalize_theme(json.loads(self.restaurant.theme_json))["primary"],
+            "#123456",
+        )
+        self.assertEqual(self.client.post("/painel/personalizacao/paleta", data={
+            "preset": "vibrant",
+            "mode": "light",
+        }).status_code, 302)
+
+    def test_premium_advanced_appearance_and_theme_restore(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/personalizacao", data={
+            "preset": "gourmet",
+            "mode": "light",
+            "primary": "#234567",
+            "secondary": "#456789",
+            "background": "#F0EEE8",
+            "text": "#222222",
+            "button": "#234567",
+            "highlight": "#C08040",
+            "card": "#FFFFFF",
+            "logo_url": "",
+            "banner_url": "https://example.test/banner.jpg",
+            "menu_text": "Uma mensagem especial",
+            "card_style": "square",
+        })
+        self.assertEqual(response.status_code, 302)
+        theme = normalize_theme(json.loads(self.restaurant.theme_json))
+        self.assertEqual(theme["banner_url"], "https://example.test/banner.jpg")
+        self.assertEqual(theme["menu_text"], "Uma mensagem especial")
+        self.assertEqual(theme["card_style"], "square")
+        self.assertEqual(self.client.post("/painel/personalizacao/restaurar").status_code, 302)
+        restored = normalize_theme(json.loads(self.restaurant.theme_json))
+        self.assertEqual(restored["preset"], "modern-light")
+        self.assertEqual(restored["mode"], "light")
+        self.assertEqual(restored["primary"], THEMES["modern-light"]["primary"])
+        self.assertEqual(restored["banner_url"], "")
+
+    def test_restaurant_dashboard_exposes_complete_appearance_editor(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.get("/painel/")
+        self.assertEqual(response.status_code, 200)
+        for label in (
+            "Aparência do Cardápio",
+            "Moderno Claro",
+            "Moderno Escuro",
+            "Elegante",
+            "Vibrante",
+            "Minimalista",
+            "Gourmet",
+            "Salvar aparência",
+            "Restaurar tema original",
+            "Pré-visualização em tempo real",
+        ):
+            self.assertIn(label.encode(), response.data)
+        self.assertIn(b'name="highlight"', response.data)
+        self.assertIn(b'name="mode"', response.data)
+        self.assertIn(b'theme-preview.js', response.data)
+        self.assertIn(b'window.themePresets', response.data)
+
+    def test_eight_character_password_is_hashed_and_can_log_in(self):
+        password = "Abcdef12"
+        self.admin.set_password(password)
+        db.session.commit()
+        self.assertNotEqual(self.admin.password_hash, password)
+        self.assertTrue(self.admin.check_password(password))
+        self.login(self.admin.email, password)
+        self.assertEqual(self.client.get("/admin/").status_code, 200)
+
+    def test_password_model_enforces_eight_to_256_characters(self):
+        self.admin.set_password("Abcdef12")
+        self.assertTrue(self.admin.check_password("Abcdef12"))
+        with self.assertRaisesRegex(ValueError, "entre 8 e 256"):
+            self.admin.set_password("Abc1234")
+        with self.assertRaisesRegex(ValueError, "entre 8 e 256"):
+            self.admin.set_password("A" * (MAX_PASSWORD_LENGTH + 1))
+        self.assertEqual(MIN_PASSWORD_LENGTH, 8)
+
+    def test_admin_panel_enforces_eight_character_password(self):
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+        dashboard = self.client.get("/admin/")
+        self.assertIn(b'minlength="8"', dashboard.data)
+        self.assertNotIn(b'minlength="12"', dashboard.data)
+        response = self.client.post("/admin/restaurantes", data={
+            "name": "Restaurante de Teste",
+            "slug": "restaurante-teste",
+            "email": "owner@example.test",
+            "password": "Abc1234",
+            "phone": "5511888888888",
+            "plan": "professional",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(Restaurant.query.filter_by(slug="restaurante-teste").first())
+        response = self.client.post("/admin/restaurantes", data={
+            "name": "Restaurante de Teste",
+            "slug": "restaurante-teste",
+            "email": "owner@example.test",
+            "password": "Abcdef12",
+            "phone": "5511888888888",
+            "plan": "professional",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(User.query.filter_by(email="owner@example.test").one().check_password("Abcdef12"))
+
+    def test_restaurant_access_reset_accepts_eight_characters_and_rejects_seven(self):
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+        original_hash = self.manager.password_hash
+        short = self.client.post(
+            f"/admin/restaurantes/{self.restaurant.id}/acesso",
+            data={"email": self.manager.email, "password": "Abc1234"},
+        )
+        self.assertEqual(short.status_code, 302)
+        self.assertEqual(self.manager.password_hash, original_hash)
+        accepted = self.client.post(
+            f"/admin/restaurantes/{self.restaurant.id}/acesso",
+            data={"email": self.manager.email, "password": "Abcdef12"},
+        )
+        self.assertEqual(accepted.status_code, 302)
+        self.assertTrue(self.manager.check_password("Abcdef12"))
+
+    def test_admin_can_create_partner_and_manual_courtesy(self):
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+        response = self.client.post("/admin/restaurantes", data={
+            "name": "Restaurante de Teste",
+            "slug": "restaurante-teste",
+            "email": "owner@example.test",
+            "password": "Another-Strong-Password-3",
+            "phone": "5511888888888",
+            "plan": "professional",
+            "courtesy": "yes",
+        })
+        self.assertEqual(response.status_code, 302)
+        partner = Restaurant.query.filter_by(slug="restaurante-teste").one()
+        self.assertEqual(partner.access_override, "free")
+        self.assertEqual(partner.plan.slug, "professional")
+        self.assertTrue(can_access_menu(partner))
+        self.assertTrue(User.query.filter_by(email="owner@example.test").one().check_password(
+            "Another-Strong-Password-3"
+        ))
+
+    def test_signed_webhook_rejects_body_id_mismatch(self):
+        self.app.config["MERCADOPAGO_SANDBOX_ACCESS_TOKEN"] = "APP_USR-test-token"
+        timestamp = str(int(datetime.now(timezone.utc).timestamp()))
+        request_id, signed_id = "request-mismatch", "123"
+        response = self.client.post(
+            f"/cobranca/webhook?data.id={signed_id}&type=subscription_preapproval",
+            json={"type": "subscription_preapproval", "data": {"id": "456"}},
+            headers=self.signed_webhook_headers(timestamp, request_id, signed_id),
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_security_headers_are_present(self):
+        response = self.client.get("/")
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+
+    def test_seed_never_bootstraps_an_administrator(self):
+        with patch.dict(os.environ, {
+            "ADMIN_EMAIL": "unauthorized@example.test",
+            "ADMIN_PASSWORD": "A-long-temporary-password-123",
+        }):
+            seed_initial_data(self.app)
+        self.assertIsNone(User.query.filter_by(role="superadmin", email="unauthorized@example.test").first())
+
+    def test_admin_bootstrap_is_one_time_and_stores_only_password_hash(self):
+        db.session.delete(self.admin)
+        db.session.commit()
+        runner = self.app.test_cli_runner()
+        too_short_credentials = {
+            "ADMIN_EMAIL": "new-admin@example.test",
+            "ADMIN_PASSWORD": "Abc1234",
+        }
+        with patch.dict(os.environ, too_short_credentials):
+            rejected = runner.invoke(args=["create-admin"])
+        self.assertNotEqual(rejected.exit_code, 0)
+        self.assertEqual(User.query.filter_by(role="superadmin").count(), 0)
+        credentials = {
+            "ADMIN_EMAIL": "new-admin@example.test",
+            "ADMIN_PASSWORD": "Abcdef12",
+        }
+        with patch.dict(os.environ, credentials):
+            result = runner.invoke(args=["create-admin"])
+        self.assertEqual(result.exit_code, 0, result.output or repr(result.exception))
+        user = User.query.filter_by(email=credentials["ADMIN_EMAIL"]).one()
+        self.assertEqual(user.role, "superadmin")
+        self.assertNotEqual(user.password_hash, credentials["ADMIN_PASSWORD"])
+        self.assertTrue(user.check_password(credentials["ADMIN_PASSWORD"]))
+        with patch.dict(os.environ, credentials):
+            second = runner.invoke(args=["create-admin"])
+        self.assertNotEqual(second.exit_code, 0)
+        self.assertEqual(User.query.filter_by(role="superadmin").count(), 1)
+
+    def test_password_rotation_updates_only_existing_matching_admin(self):
+        admin = User.query.filter_by(role="superadmin").one()
+        original_hash = admin.password_hash
+        new_password = "Abcdef12"
+        runner = self.app.test_cli_runner()
+        with patch.dict(os.environ, {
+            "ADMIN_EMAIL": admin.email,
+            "ADMIN_PASSWORD": new_password,
+        }):
+            result = runner.invoke(args=["rotate-admin-password"])
+        self.assertEqual(result.exit_code, 0, result.output or repr(result.exception))
+        db.session.refresh(admin)
+        self.assertNotEqual(admin.password_hash, original_hash)
+        self.assertTrue(admin.check_password(new_password))
+        self.assertFalse(admin.check_password("Correct-Horse-Battery-1"))
+        self.assertEqual(User.query.filter_by(role="superadmin").count(), 1)
+
+        current_hash = admin.password_hash
+        with patch.dict(os.environ, {
+            "ADMIN_EMAIL": "other@example.test",
+            "ADMIN_PASSWORD": "Different-Admin-Password-987",
+        }):
+            rejected = runner.invoke(args=["rotate-admin-password"])
+        self.assertNotEqual(rejected.exit_code, 0)
+        db.session.refresh(admin)
+        self.assertEqual(admin.password_hash, current_hash)
+
+    def test_demo_restaurant_command_enforces_premium_courtesy_and_audits_changes(self):
+        self.restaurant.plan_id = self.basic.id
+        self.restaurant.access_override = "blocked"
+        self.restaurant.courtesy = False
+        self.restaurant.is_active = False
+        db.session.commit()
+        result = self.app.test_cli_runner().invoke(args=["configure-demo-restaurant"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        db.session.refresh(self.restaurant)
+        self.assertEqual(self.restaurant.plan.slug, "premium")
+        self.assertEqual(self.restaurant.access_override, "free")
+        self.assertTrue(self.restaurant.courtesy)
+        self.assertTrue(self.restaurant.is_active)
+        from app.models import AuditLog
+        self.assertEqual(AuditLog.query.filter_by(
+            action="restaurant.initial_courtesy_configured",
+        ).count(), 1)
+
+    def test_webhook_signature_matches_mercado_pago_manifest(self):
+        timestamp = str(int(datetime.now(timezone.utc).timestamp()))
+        request_id, resource_id = "request-123", "998877"
+        with self.app.test_request_context(
+            f"/cobranca/webhook?data.id={resource_id}",
+            headers=self.signed_webhook_headers(timestamp, request_id, resource_id),
+        ):
+            self.assertTrue(valid_signature(request, "webhook-test-secret"))
+            self.assertFalse(valid_signature(request, "incorrect-secret"))
+
+    def test_webhook_signature_accepts_recent_timestamp(self):
+        now = 1_798_000_000
+        timestamp = str(now - 299)
+        with patch("app.billing.time.time", return_value=now):
+            with self.app.test_request_context(
+                "/cobranca/webhook?data.id=998877",
+                headers=self.signed_webhook_headers(timestamp, "recent-request", "998877"),
+            ):
+                self.assertTrue(valid_signature(request, "webhook-test-secret"))
+
+    def test_webhook_signature_rejects_expired_timestamp(self):
+        now = 1_798_000_000
+        timestamp = str(now - 301)
+        with patch("app.billing.time.time", return_value=now):
+            with self.app.test_request_context(
+                "/cobranca/webhook?data.id=998877",
+                headers=self.signed_webhook_headers(timestamp, "expired-request", "998877"),
+            ):
+                self.assertFalse(valid_signature(request, "webhook-test-secret"))
+
+    def test_webhook_signature_rejects_timestamp_too_far_in_future(self):
+        now = 1_798_000_000
+        timestamp = str(now + 301)
+        with patch("app.billing.time.time", return_value=now):
+            with self.app.test_request_context(
+                "/cobranca/webhook?data.id=998877",
+                headers=self.signed_webhook_headers(timestamp, "future-request", "998877"),
+            ):
+                self.assertFalse(valid_signature(request, "webhook-test-secret"))
+
+    def test_webhook_signature_rejects_missing_timestamp(self):
+        with self.app.test_request_context(
+            "/cobranca/webhook?data.id=998877",
+            headers=self.signed_webhook_headers("", "missing-ts-request", "998877"),
+        ):
+            self.assertFalse(valid_signature(request, "webhook-test-secret"))
+
+    def test_webhook_signature_rejects_invalid_timestamp_format(self):
+        now = 1_798_000_000
+        timestamp = "not-a-timestamp"
+        with patch("app.billing.time.time", return_value=now):
+            with self.app.test_request_context(
+                "/cobranca/webhook?data.id=998877",
+                headers=self.signed_webhook_headers(timestamp, "invalid-ts-request", "998877"),
+            ):
+                self.assertFalse(valid_signature(request, "webhook-test-secret"))
+
+    def post_mocked_payment_webhook(
+        self, currency=None, include_currency=True, provider_status="approved",
+        amount=19.90, resource_id="payment-webhook-id", action="payment.updated",
+        create_subscription=True, provider_response=_NO_PROVIDER_RESPONSE,
+    ):
+        if create_subscription:
+            self.create_authorized_basic_subscription()
+        provider = {
+            "id": resource_id,
+            "preapproval_id": "preapproval-webhook",
+            "external_reference": "external-webhook-reference",
+            "status": provider_status,
+            "transaction_amount": amount,
+            "date_approved": datetime.now(timezone.utc).isoformat(),
+        }
+        if include_currency:
+            provider["currency_id"] = currency
+        if provider_response is not _NO_PROVIDER_RESPONSE:
+            provider = provider_response
+        timestamp = str(int(datetime.now(timezone.utc).timestamp()))
+        with patch.dict(self.app.config, {
+            "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token",
+            "MERCADOPAGO_PRODUCTION_ACCESS_TOKEN": "APP_USR-production-token",
+            "MERCADOPAGO_PRODUCTION_WEBHOOK_SECRET": "production-webhook-secret",
+        }):
+            with patch(
+                "app.billing.fetch_provider_resource",
+                return_value=provider,
+            ) as fetch:
+                response = self.client.post(
+                    f"/cobranca/webhook?data.id={resource_id}&type=payment",
+                    json={
+                        "type": "payment",
+                        "action": action,
+                        "data": {"id": resource_id},
+                    },
+                    headers=self.signed_webhook_headers(
+                        timestamp, "payment-webhook-request", resource_id,
+                    ),
+                )
+        fetch.assert_called_once_with(f"v1/payments/{resource_id}", "APP_USR-test-token")
+        return response
+
+    def post_mocked_subscription_webhook(self, provider, action):
+        resource_id = provider["id"]
+        timestamp = str(int(datetime.now(timezone.utc).timestamp()))
+        with patch.dict(self.app.config, {
+            "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token",
+            "MERCADOPAGO_PRODUCTION_ACCESS_TOKEN": "APP_USR-production-token",
+            "MERCADOPAGO_PRODUCTION_WEBHOOK_SECRET": "production-webhook-secret",
+        }):
+            with patch("app.billing.fetch_provider_resource", return_value=provider) as fetch:
+                response = self.client.post(
+                    f"/cobranca/webhook?data.id={resource_id}&type=subscription_preapproval",
+                    json={
+                        "type": "subscription_preapproval",
+                        "action": action,
+                        "data": {"id": resource_id},
+                    },
+                    headers=self.signed_webhook_headers(
+                        timestamp, f"subscription-request-{action}", resource_id,
+                    ),
+                )
+        fetch.assert_called_once_with(
+            f"preapproval/{resource_id}", "APP_USR-test-token",
+        )
+        return response
+
+    def test_payment_webhook_accepts_explicit_brl_and_grants_access(self):
+        response = self.post_mocked_payment_webhook("BRL")
+        self.assertEqual(response.status_code, 200)
+        payment = Payment.query.filter_by(provider_id="payment-webhook-id").one()
+        self.assertEqual(payment.currency, "BRL")
+        self.assertEqual(payment.status, "approved")
+        self.assertTrue(can_access_menu(self.restaurant))
+
+    def test_payment_webhook_rejects_missing_currency_without_granting_access(self):
+        response = self.post_mocked_payment_webhook(include_currency=False)
+        self.assertEqual(response.status_code, 200)
+        payment = Payment.query.filter_by(provider_id="payment-webhook-id").one()
+        self.assertEqual(payment.currency, "")
+        self.assertEqual(payment.status, "currency_mismatch:approved")
+        self.assertFalse(can_access_menu(self.restaurant))
+
+    def test_payment_webhook_rejects_non_brl_currency_without_granting_access(self):
+        response = self.post_mocked_payment_webhook("USD")
+        self.assertEqual(response.status_code, 200)
+        payment = Payment.query.filter_by(provider_id="payment-webhook-id").one()
+        self.assertEqual(payment.currency, "USD")
+        self.assertEqual(payment.status, "currency_mismatch:approved")
+        self.assertFalse(can_access_menu(self.restaurant))
+
+    def test_non_approved_payment_statuses_do_not_grant_access(self):
+        create_subscription = True
+        for status in ("pending", "rejected", "cancelled", "refunded", "charged_back"):
+            with self.subTest(status=status):
+                response = self.post_mocked_payment_webhook(
+                    "BRL", provider_status=status,
+                    resource_id=f"payment-{status}",
+                    create_subscription=create_subscription,
+                )
+                create_subscription = False
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    Payment.query.filter_by(provider_id=f"payment-{status}").one().status,
+                    status,
+                )
+                self.assertFalse(can_access_menu(self.restaurant))
+
+    def test_payment_amount_mismatch_does_not_grant_access(self):
+        response = self.post_mocked_payment_webhook("BRL", amount=18.90)
+        self.assertEqual(response.status_code, 200)
+        payment = Payment.query.filter_by(provider_id="payment-webhook-id").one()
+        self.assertEqual(payment.status, "amount_mismatch:approved")
+        self.assertFalse(can_access_menu(self.restaurant))
+
+    def test_authorized_subscription_webhook_does_not_grant_access_without_payment(self):
+        subscription = self.create_authorized_basic_subscription()
+        provider = {
+            "id": subscription.provider_id,
+            "external_reference": subscription.external_reference,
+            "status": "authorized",
+            "auto_recurring": {
+                "transaction_amount": 19.90,
+                "currency_id": "BRL",
+                "frequency": 1,
+                "frequency_type": "months",
+            },
+        }
+        response = self.post_mocked_subscription_webhook(provider, "subscription.updated")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(subscription.status, "authorized")
+        self.assertFalse(can_access_menu(self.restaurant))
+
+    def test_mismatched_open_subscription_is_quarantined_and_still_blocks_duplicates(self):
+        subscription = self.create_authorized_basic_subscription()
+        provider = {
+            "id": subscription.provider_id,
+            "external_reference": subscription.external_reference,
+            "status": "authorized",
+            "auto_recurring": {
+                "transaction_amount": 9.99,
+                "currency_id": "BRL",
+                "frequency": 1,
+                "frequency_type": "months",
+            },
+        }
+        response = self.post_mocked_subscription_webhook(provider, "subscription.updated")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(subscription.status, "paused")
+        self.assertFalse(can_access_menu(self.restaurant))
+        with patch.dict(self.app.config, {"MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token"}):
+            with patch("app.billing.requests.post") as create_preapproval:
+                self.login("manager@example.test", "Correct-Horse-Battery-2")
+                checkout = self.client.post(
+                    "/cobranca/checkout", data={"plan": "basic"},
+                )
+        self.assertEqual(checkout.status_code, 409)
+        create_preapproval.assert_not_called()
+
+    def test_stale_authorized_subscription_event_cannot_reopen_cancelled_subscription(self):
+        subscription = self.create_authorized_basic_subscription()
+        cancelled = {
+            "id": subscription.provider_id,
+            "external_reference": subscription.external_reference,
+            "status": "cancelled",
+            "auto_recurring": {
+                "transaction_amount": 19.90,
+                "currency_id": "BRL",
+                "frequency": 1,
+                "frequency_type": "months",
+            },
+        }
+        response = self.post_mocked_subscription_webhook(cancelled, "subscription.cancelled")
+        self.assertEqual(response.status_code, 200)
+        stale_authorized = {**cancelled, "status": "authorized"}
+        response = self.post_mocked_subscription_webhook(
+            stale_authorized, "subscription.updated",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(subscription.status, "cancelled")
+        self.assertFalse(can_access_menu(self.restaurant))
+
+    def test_confirmed_cancellation_releases_open_slot_for_new_subscription(self):
+        previous = self.create_authorized_basic_subscription()
+        cancelled = {
+            "id": previous.provider_id,
+            "external_reference": previous.external_reference,
+            "status": "cancelled",
+            "auto_recurring": {
+                "transaction_amount": 19.90,
+                "currency_id": "BRL",
+                "frequency": 1,
+                "frequency_type": "months",
+            },
+        }
+        response = self.post_mocked_subscription_webhook(
+            cancelled, "subscription.cancelled",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(previous.status, "cancelled")
+
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        provider_response = Mock()
+        provider_response.json.return_value = {
+            "id": "replacement-preapproval",
+            "init_point": "https://www.mercadopago.com.br/subscriptions/replacement",
+        }
+        with patch.dict(self.app.config, {
+            "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token",
+        }):
+            with patch("app.billing.requests.post", return_value=provider_response) as create_preapproval:
+                checkout = self.client.post(
+                    "/cobranca/checkout", data={"plan": "basic"},
+                )
+
+        self.assertEqual(checkout.status_code, 303)
+        self.assertEqual(Subscription.query.filter_by(restaurant_id=self.restaurant.id).count(), 2)
+        replacement = Subscription.query.filter_by(
+            provider_id="replacement-preapproval",
+        ).one()
+        self.assertNotEqual(replacement.external_reference, previous.external_reference)
+        create_preapproval.assert_called_once()
+
+    def test_duplicate_payment_notification_is_idempotent(self):
+        first = self.post_mocked_payment_webhook("BRL")
+        self.assertEqual(first.status_code, 200)
+        timestamp = str(int(datetime.now(timezone.utc).timestamp()))
+        with patch.dict(self.app.config, {"MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token"}):
+            with patch("app.billing.fetch_provider_resource") as fetch:
+                second = self.client.post(
+                    "/cobranca/webhook?data.id=payment-webhook-id&type=payment",
+                    json={"type": "payment", "action": "payment.updated",
+                          "data": {"id": "payment-webhook-id"}},
+                    headers=self.signed_webhook_headers(
+                        timestamp, "payment-webhook-request", "payment-webhook-id",
+                    ),
+                )
+        self.assertEqual(second.status_code, 200)
+        self.assertTrue(second.json["duplicate"])
+        fetch.assert_not_called()
+        self.assertEqual(Payment.query.filter_by(provider_id="payment-webhook-id").count(), 1)
+        self.assertEqual(WebhookEvent.query.count(), 1)
+        self.assertTrue(can_access_menu(self.restaurant))
+
+    def test_older_payment_notification_cannot_revert_approved_payment(self):
+        approved = self.post_mocked_payment_webhook("BRL")
+        self.assertEqual(approved.status_code, 200)
+        stale_pending = self.post_mocked_payment_webhook(
+            "BRL", provider_status="pending", create_subscription=False,
+            action="payment.created",
+        )
+        self.assertEqual(stale_pending.status_code, 200)
+        payment = Payment.query.filter_by(provider_id="payment-webhook-id").one()
+        self.assertEqual(payment.status, "approved")
+        self.assertTrue(can_access_menu(self.restaurant))
+
+    def test_refunded_payment_cannot_be_reverted_to_approved(self):
+        refunded = self.post_mocked_payment_webhook(
+            "BRL", provider_status="refunded",
+        )
+        self.assertEqual(refunded.status_code, 200)
+        stale_approval = self.post_mocked_payment_webhook(
+            "BRL", provider_status="approved", create_subscription=False,
+            action="payment.created",
+        )
+        self.assertEqual(stale_approval.status_code, 200)
+        payment = Payment.query.filter_by(provider_id="payment-webhook-id").one()
+        self.assertEqual(payment.status, "refunded")
+        self.assertFalse(can_access_menu(self.restaurant))
+
+    def test_payment_lookup_failure_does_not_persist_or_grant_access(self):
+        self.create_authorized_basic_subscription()
+        timestamp = str(int(datetime.now(timezone.utc).timestamp()))
+        with patch.dict(self.app.config, {"MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token"}):
+            with patch(
+                "app.billing.fetch_provider_resource",
+                side_effect=requests.Timeout("simulated timeout"),
+            ):
+                response = self.client.post(
+                    "/cobranca/webhook?data.id=payment-timeout&type=payment",
+                    json={"type": "payment", "action": "payment.updated",
+                          "data": {"id": "payment-timeout"}},
+                    headers=self.signed_webhook_headers(
+                        timestamp, "payment-timeout-request", "payment-timeout",
+                    ),
+                )
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(Payment.query.count(), 0)
+        self.assertEqual(WebhookEvent.query.count(), 0)
+        self.assertFalse(can_access_menu(self.restaurant))
+
+    def test_incomplete_or_unexpected_provider_response_is_rejected(self):
+        invalid_responses = (
+            None,
+            [],
+            {"id": "different-payment-id", "status": "approved"},
+            {"id": "payment-webhook-id", "status": "approved", "currency_id": "BRL"},
+            {"id": "payment-webhook-id", "status": "unknown", "currency_id": "BRL",
+             "transaction_amount": 19.90},
+            {"id": "payment-webhook-id", "status": [], "currency_id": "BRL",
+             "transaction_amount": 19.90, "external_reference": "external-webhook-reference"},
+            {"id": "payment-webhook-id", "status": "approved", "currency_id": "BRL",
+             "transaction_amount": 19.90, "external_reference": {}},
+        )
+        self.create_authorized_basic_subscription()
+        for provider_response in invalid_responses:
+            with self.subTest(provider_response=type(provider_response).__name__):
+                response = self.post_mocked_payment_webhook(
+                    resource_id="payment-webhook-id",
+                    provider_response=provider_response,
+                    create_subscription=False,
+                )
+                self.assertEqual(response.status_code, 502)
+                self.assertEqual(Payment.query.count(), 0)
+                self.assertEqual(WebhookEvent.query.count(), 0)
+                self.assertFalse(can_access_menu(self.restaurant))
+
+    def test_invalid_webhook_identification_is_rejected(self):
+        timestamp = str(int(datetime.now(timezone.utc).timestamp()))
+        with patch.dict(self.app.config, {"MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token"}):
+            response = self.client.post(
+                "/cobranca/webhook?data.id=payment-valid&type=payment",
+                json={"type": "payment", "action": "payment.updated", "data": []},
+                headers=self.signed_webhook_headers(
+                    timestamp, "invalid-body-request", "payment-valid",
+                ),
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(WebhookEvent.query.count(), 0)
+
+        with patch.dict(self.app.config, {"MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token"}):
+            response = self.client.post(
+                "/cobranca/webhook?data.id=payment-valid",
+                json={"data": {"id": "payment-valid"}},
+                headers=self.signed_webhook_headers(
+                    timestamp, "missing-type-request", "payment-valid",
+                ),
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(WebhookEvent.query.count(), 0)
+
+    def test_simultaneous_duplicate_payment_notifications_are_idempotent(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = (Path(temp_dir) / "concurrent-webhook.db").as_posix()
+            app = create_app({
+                "TESTING": True,
+                "SECRET_KEY": "concurrency-webhook-test-secret-123456",
+                "SQLALCHEMY_DATABASE_URI": f"sqlite:///{database_path}",
+                "WTF_CSRF_ENABLED": False,
+                "MERCADOPAGO_ENVIRONMENT": "sandbox",
+                "MERCADOPAGO_SANDBOX_ACCESS_TOKEN": "APP_USR-test-token",
+                "MERCADOPAGO_SANDBOX_WEBHOOK_SECRET": "webhook-test-secret",
+                "MERCADOPAGO_PRODUCTION_ACCESS_TOKEN": "",
+                "MERCADOPAGO_PRODUCTION_WEBHOOK_SECRET": "",
+                "SQLALCHEMY_ENGINE_OPTIONS": {"connect_args": {"timeout": 30}},
+            })
+            with app.app_context():
+                db.create_all()
+                seed_initial_data(app)
+                plan = Plan.query.filter_by(slug="basic").one()
+                restaurant = Restaurant(
+                    name="Webhook Concorrente", slug="webhook-concorrente",
+                    plan_id=plan.id, phone="5511888888888",
+                )
+                db.session.add(restaurant)
+                db.session.flush()
+                restaurant.access_override = None
+                subscription = Subscription(
+                    restaurant_id=restaurant.id, plan_id=plan.id, amount_cents=1990,
+                    provider_id="preapproval-concurrent", status="authorized",
+                    external_reference="concurrent-webhook-reference",
+                )
+                db.session.add(subscription)
+                db.session.add(User(
+                    email="webhook-concurrent@example.test",
+                    password="Another-Strong-Password-3",
+                    role="restaurant", restaurant_id=restaurant.id,
+                ))
+                restaurant_id = restaurant.id
+                db.session.commit()
+
+            barrier = threading.Barrier(2)
+            provider = {
+                "id": "payment-concurrent",
+                "preapproval_id": "preapproval-concurrent",
+                "external_reference": "concurrent-webhook-reference",
+                "status": "approved",
+                "transaction_amount": 19.90,
+                "currency_id": "BRL",
+                "date_approved": datetime.now(timezone.utc).isoformat(),
+            }
+
+            def wait_for_both_queries(resource, token):
+                barrier.wait(timeout=15)
+                return provider
+
+            timestamp = str(int(datetime.now(timezone.utc).timestamp()))
+            headers = self.signed_webhook_headers(
+                timestamp, "concurrent-webhook-request", "payment-concurrent",
+            )
+            try:
+                clients = [app.test_client(), app.test_client()]
+                with patch("app.billing.fetch_provider_resource", side_effect=wait_for_both_queries):
+                    with ThreadPoolExecutor(max_workers=2) as executor:
+                        responses = list(executor.map(
+                            lambda client: client.post(
+                                "/cobranca/webhook?data.id=payment-concurrent&type=payment",
+                                json={"type": "payment", "action": "payment.updated",
+                                      "data": {"id": "payment-concurrent"}},
+                                headers=headers,
+                            ),
+                            clients,
+                        ))
+                self.assertTrue(all(response.status_code == 200 for response in responses))
+                with app.app_context():
+                    self.assertEqual(Payment.query.count(), 1)
+                    self.assertEqual(WebhookEvent.query.count(), 1)
+                    self.assertTrue(can_access_menu(db.session.get(Restaurant, restaurant_id)))
+            finally:
+                with app.app_context():
+                    db.session.remove()
+                    db.engine.dispose()
+
+    def test_checkout_is_not_available_without_real_access_token(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/cobranca/checkout", data={"plan": "professional"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Subscription.query.count(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
