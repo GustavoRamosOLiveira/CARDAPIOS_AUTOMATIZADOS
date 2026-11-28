@@ -13,6 +13,70 @@
   <div class="stat"><span>Faturamento acumulado</span><strong>{{ counts.revenue|brl }}</strong></div>
 </div>
 <section class="panel">
+  <div class="page-heading"><div><h2>Gestão manual de assinaturas</h2><p class="muted">Os vencimentos geram avisos apenas; não bloqueiam restaurantes automaticamente.</p></div></div>
+  {% for warning in due_warnings %}
+    <div class="notice {% if warning.label in ('Vencidos', 'Vencem hoje') %}error{% else %}info{% endif %}">
+      <strong>{{ warning.label }}:</strong>
+      {% for restaurant in warning.restaurants %}{{ restaurant.name }} ({{ due_status[restaurant.id] }}){% if not loop.last %}, {% endif %}{% endfor %}
+    </div>
+  {% endfor %}
+  <div class="table-wrap">
+    <table class="subscription-table">
+      <thead><tr><th>Restaurante</th><th>Vencimento / situação</th><th>Status do acesso</th><th>Ações</th></tr></thead>
+      <tbody>
+      {% for restaurant in restaurants %}
+        <tr>
+          <td><strong>{{ restaurant.name }}</strong><br><span class="muted">{{ restaurant.slug }}</span></td>
+          <td>
+            <span class="{% if not restaurant.subscription_due_date %}muted{% endif %}">{{ due_status[restaurant.id] }}</span>
+            <form method="post" action="{{ url_for('admin.update_subscription_due_date', restaurant_id=restaurant.id) }}" class="due-date-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <label>Data de vencimento
+                <input type="date" name="subscription_due_date" value="{{ restaurant.subscription_due_date.isoformat() if restaurant.subscription_due_date else '' }}" aria-label="Vencimento de {{ restaurant.name }}">
+              </label>
+              <button class="button secondary small" type="submit">Salvar data</button>
+            </form>
+          </td>
+          <td><span class="access-status access-status-{{ access_status[restaurant.id].kind }}">{{ access_status[restaurant.id].label }}</span></td>
+          <td class="subscription-actions">
+            {% if restaurant.access_override == 'blocked' %}
+              <form method="post" action="{{ url_for('admin.unblock_restaurant', restaurant_id=restaurant.id) }}" onsubmit="return confirm('Desbloquear este restaurante e restaurar o acesso anterior?')">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="button small" type="submit">Desbloquear restaurante</button>
+              </form>
+            {% elif restaurant.is_active %}
+              <form method="post" action="{{ url_for('admin.block_restaurant', restaurant_id=restaurant.id) }}" onsubmit="return confirm('Bloquear este restaurante? O painel e o cardápio público ficarão indisponíveis.')">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <label>Motivo (opcional)<input name="reason" maxlength="500"></label>
+                <button class="button small danger-button" type="submit">Bloquear restaurante</button>
+              </form>
+            {% else %}
+              <span class="muted">Restaurante desativado</span>
+            {% endif %}
+          </td>
+        </tr>
+      {% else %}<tr><td colspan="4">Nenhum restaurante cadastrado.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <h3>Histórico administrativo</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Data e hora</th><th>Restaurante</th><th>Responsável</th><th>Ação</th><th>Detalhes / motivo</th></tr></thead>
+    <tbody>
+    {% for item in subscription_history %}
+      <tr>
+        <td>{{ item.created_at }}</td>
+        <td>{{ item.restaurant_name }}</td>
+        <td>{{ item.record.actor.email if item.record.actor else 'Administrador removido' }}</td>
+        <td>{{ item.action_label }}</td>
+        <td>{{ item.description }}</td>
+      </tr>
+    {% else %}<tr><td colspan="5">Ainda não há alterações de vencimento ou acesso.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  <p><a href="{{ url_for('admin.audit_log') }}">Consultar auditoria completa</a></p>
+</section>
+<section class="panel">
   <h2>Cadastrar restaurante</h2>
   <form method="post" action="{{ url_for('admin.create_restaurant') }}" class="form-grid">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -44,11 +108,16 @@
         <label>Slug<input name="slug" value="{{ restaurant.slug }}" required></label>
         <label>WhatsApp<input name="phone" value="{{ restaurant.phone }}"></label>
         <label>Plano<select name="plan">{% for plan in plans %}<option value="{{ plan.slug }}" {% if plan.id == restaurant.plan_id %}selected{% endif %}>{{ plan.name }}</option>{% endfor %}</select></label>
-        <label>Acesso manual<select name="access_override">
-          <option value="" {% if not restaurant.access_override %}selected{% endif %}>Automático por pagamento</option>
-          <option value="free" {% if restaurant.access_override == 'free' %}selected{% endif %}>Liberar gratuitamente / cortesia</option>
-          <option value="blocked" {% if restaurant.access_override == 'blocked' %}selected{% endif %}>Bloquear imediatamente</option>
-        </select></label>
+        <label>Acesso manual
+          {% if restaurant.access_override == 'blocked' %}
+            <select name="access_override" disabled><option selected>Bloqueado; use a ação acima para desbloquear</option></select>
+          {% else %}
+            <select name="access_override">
+              <option value="" {% if not restaurant.access_override %}selected{% endif %}>Automático por pagamento</option>
+              <option value="free" {% if restaurant.access_override == 'free' %}selected{% endif %}>Liberar manualmente / cortesia</option>
+            </select>
+          {% endif %}
+        </label>
         <label class="check"><input type="checkbox" name="is_active" value="yes" {% if restaurant.is_active %}checked{% endif %}> Estabelecimento ativo</label>
         <button class="button small" type="submit">Salvar alterações</button>
       </form>

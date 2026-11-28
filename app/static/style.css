@@ -65,6 +65,17 @@ input[type="color"] { height: 45px; padding: 4px; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th, td { padding: 11px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--muted); font-size: .82rem; }
+.subscription-table { min-width: 920px; }
+.subscription-table td { min-width: 175px; }
+.due-date-form { display: flex; align-items: end; gap: 8px; margin-top: 10px; }
+.due-date-form label, .subscription-actions label { flex: 1; min-width: 150px; font-size: .82rem; }
+.subscription-actions form { display: grid; gap: 8px; }
+.access-status { display: inline-block; padding: 4px 9px; border-radius: 999px; font-size: .82rem; font-weight: 750; white-space: nowrap; }
+.access-status-active { color: #1d633d; background: #e9f7ed; }
+.access-status-blocked { color: #8d2929; background: #fff0ef; }
+.access-status-pending { color: #34566b; background: #edf5fa; }
+.button.danger-button { background: var(--danger); }
+.button.danger-button:hover { filter: brightness(.92); }
 code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .menu-page { color-scheme: light; background: var(--menu-background); color: var(--menu-text); }
 .menu-page[data-mode="dark"] { color-scheme: dark; }
