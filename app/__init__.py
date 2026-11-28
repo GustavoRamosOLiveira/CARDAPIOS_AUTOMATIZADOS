@@ -4,10 +4,13 @@ from pathlib import Path
 from datetime import timezone
 from zoneinfo import ZoneInfo
 
+from dotenv import load_dotenv
 from flask import Flask, render_template, request
 
 from .extensions import csrf, db, login_manager, migrate
+from .menu_import import MAX_MENU_UPLOAD_BYTES
 
+load_dotenv()
 
 def create_app(test_config=None):
     app = Flask(__name__, instance_relative_config=True)
@@ -38,6 +41,12 @@ def create_app(test_config=None):
     db.init_app(app)
     migrate.init_app(app, db)
     login_manager.init_app(app)
+
+    @app.before_request
+    def set_menu_import_upload_limit():
+        if request.endpoint == "restaurant.preview_menu_import":
+            request.max_content_length = MAX_MENU_UPLOAD_BYTES
+
     csrf.init_app(app)
     login_manager.login_view = "auth.login"
     login_manager.login_message = "Entre na sua conta para continuar."

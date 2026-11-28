@@ -1,5 +1,7 @@
 import hashlib
 import hmac
+import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -13,7 +15,10 @@ from unittest.mock import Mock, call, patch
 
 from flask import request
 import requests
-from sqlalchemy import event
+from PIL import Image
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateIndex
@@ -44,6 +49,26 @@ from app.seed import seed_initial_data
 from app.themes import THEMES, normalize_theme
 
 _NO_PROVIDER_RESPONSE = object()
+PONTODOSABOR_HTML = """<!doctype html>
+<html><head><style>.card { color: red; }</style><link rel="stylesheet" href="menu.css"></head>
+<body>
+<script>const NOTE = "const DATA = [];";</script>
+<script>
+const DATA = [
+  {name: 'Bebidas', items: [
+    {c: 'REF-01', d: 'Suco de laranja', p: 22},
+    {d: 'Refrigerante', p: {'300ml': 8.5, '500ml': 12.5}},
+    {d: 'Água mineral', p: 'R$ 5,00'},
+  ]},
+  {name: 'Porções', items: [
+    {d: 'Batata frita', p: [
+      {name: 'Meia porção', price: 20},
+      {name: 'Porção inteira', price: 35},
+    ]},
+  ]},
+];
+</script>
+</body></html>"""
 
 
 class PlatformTestCase(unittest.TestCase):
@@ -105,6 +130,16 @@ class PlatformTestCase(unittest.TestCase):
             "plan": plan,
             "courtesy": "yes" if courtesy else "",
         })
+
+    def menu_image_upload(self, filename):
+        image_bytes = io.BytesIO()
+        Image.new("RGB", (20, 20), "white").save(image_bytes, format="PNG")
+        image_bytes.seek(0)
+        return image_bytes, filename, "image/png"
+
+    def menu_html_upload(self, content, filename="PONTODOSABOR.HTML"):
+        html_bytes = io.BytesIO(content.encode("utf-8") if isinstance(content, str) else content)
+        return html_bytes, filename, "text/html"
 
     def signed_webhook_headers(self, timestamp, request_id, resource_id):
         manifest = f"id:{resource_id.lower()};request-id:{request_id};ts:{timestamp};"
@@ -858,6 +893,400 @@ class PlatformTestCase(unittest.TestCase):
         db.session.commit()
         response = self.client.post("/painel/categorias", data={"name": "Categoria 6"})
         self.assertEqual(response.status_code, 403)
+
+    @patch("app.menu_import.pytesseract.image_to_string", return_value=(
+        "Lanches\nX-Burger ........ R$ 25,90\nCoxinha"
+    ))
+    def test_menu_photo_upload_shows_name_price_and_blank_unrecognized_price(self, _ocr):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/importar-foto/preview", data={
+            "images": [self.menu_image_upload("cardapio.png")],
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"X-Burger", response.data)
+        self.assertIn(b'value="25.90"', response.data)
+        self.assertIn(b"Coxinha", response.data)
+        self.assertIn(b'value="Lanches"', response.data)
+        self.assertEqual(Product.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
+
+    @patch("app.menu_import.pytesseract.image_to_string", side_effect=[
+        "Lanches\nHamburguer R$ 29,90",
+        "Lanches\nLimonada 8,50",
+    ])
+    def test_menu_photo_preview_accepts_multiple_images(self, ocr):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/importar-foto/preview", data={
+            "images": [
+                self.menu_image_upload("pagina-1.png"),
+                self.menu_image_upload("pagina-2.png"),
+            ],
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Hamburguer", response.data)
+        self.assertIn(b"Limonada", response.data)
+        self.assertIn(b"pagina-1.png", response.data)
+        self.assertIn(b"pagina-2.png", response.data)
+        self.assertEqual(ocr.call_count, 2)
+
+    @patch("app.menu_import.pytesseract.image_to_string", return_value="")
+    def test_menu_photo_preview_handles_unreadable_images(self, _ocr):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post(
+            "/painel/importar-foto/preview",
+            data={"images": [self.menu_image_upload("apagado.png")]},
+            follow_redirects=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Nenhum produto foi reconhecido", response.data)
+        self.assertEqual(Product.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
+
+    def test_menu_photo_preview_rejects_non_image_files(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post(
+            "/painel/importar-foto/preview",
+            data={"images": [(io.BytesIO(b"not an image"), "../../invalid.png", "image/png")]},
+            follow_redirects=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"imagem v", response.data)
+        self.assertEqual(Product.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
+
+    def test_menu_photo_preview_enforces_per_image_size_limit(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post(
+            "/painel/importar-foto/preview",
+            data={"images": [(
+                io.BytesIO(b"x" * (2 * 1024 * 1024 + 1)),
+                "grande.png",
+                "image/png",
+            )]},
+            follow_redirects=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"no m\xc3\xa1ximo 2 MB", response.data)
+
+    def test_menu_photo_confirmation_imports_edited_product_into_current_restaurant(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/importar-foto/confirmar", data={
+            "product_name": ["Nome corrigido"],
+            "variation": [""],
+            "price": ["31.25"],
+            "category_name": ["Lanches"],
+        })
+        self.assertEqual(response.status_code, 302)
+        imported = Product.query.filter_by(
+            restaurant_id=self.restaurant.id,
+            name="Nome corrigido",
+        ).one()
+        self.assertEqual(imported.price_cents, 3125)
+        self.assertEqual(imported.category_id, self.category.id)
+
+    def test_photo_preview_preserves_long_ocr_product_name_without_truncating(self):
+        long_name = "Produto" + ("especial" * 20)
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        with patch(
+            "app.menu_import.pytesseract.image_to_string",
+            return_value=f"Lanches\n{long_name} R$ 4,50",
+        ):
+            response = self.client.post("/painel/importar-foto/preview", data={
+                "files": [self.menu_image_upload("nome-longo.png")],
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(long_name.encode("utf-8"), response.data)
+        self.assertIn(b"maxlength=\"255\"", response.data)
+        self.assertNotIn(b"Nome muito longo", response.data)
+
+    def test_import_confirmation_accepts_product_names_at_120_121_and_255(self):
+        names = ["A" * 120, "B" * 121, "C" * 255]
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/importar-foto/confirmar", data={
+            "product_name": names,
+            "variation": ["", "", ""],
+            "price": ["4.50", "5.50", "6.50"],
+            "category_name": ["Lanches", "Lanches", "Lanches"],
+        })
+        self.assertEqual(response.status_code, 302)
+        for name in names:
+            self.assertIsNotNone(Product.query.filter_by(
+                restaurant_id=self.restaurant.id,
+                name=name,
+            ).first())
+
+    def test_html_preview_keeps_overlong_and_incomplete_products_for_review(self):
+        too_long_name = "L" * 256
+        html = (
+            "<script>const DATA = [{name:'Lanches',items:["
+            f"{{d:'{too_long_name}',p:22}},"
+            "{d:'',p:'preço desconhecido'},"
+            "{p:8},"
+            "{d:'Sem preço'}"
+            "]}];</script>"
+        )
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/importar-foto/preview", data={
+            "files": [self.menu_html_upload(html)],
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(too_long_name.encode("ascii"), response.data)
+        self.assertIn(b"maxlength=\"255\"", response.data)
+        self.assertIn(
+            "Este nome é muito longo. Revise o texto para continuar.".encode("utf-8"),
+            response.data,
+        )
+        self.assertIn(b"Nome vazio", response.data)
+        self.assertIn(b"pre\xc3\xa7o v\xc3\xa1lido maior que zero", response.data)
+        self.assertIn(b"Pre\xc3\xa7o ausente", response.data)
+        self.assertIn(b"4 produto(s) encontrados", response.data)
+        self.assertEqual(Product.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
+
+    def test_invalid_import_rows_are_retained_until_user_corrects_or_removes_them(self):
+        too_long_name = "X" * 256
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/importar-foto/confirmar", data={
+            "product_name": [too_long_name, "Produto válido"],
+            "variation": ["", ""],
+            "price": ["2.20", "4.50"],
+            "category_name": ["Lanches", "Lanches"],
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(too_long_name.encode("ascii"), response.data)
+        self.assertIn(b"Produto v\xc3\xa1lido", response.data)
+        self.assertIn(b"Revise os itens destacados", response.data)
+        self.assertEqual(Product.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
+
+        corrected_name = "X" * 255
+        response = self.client.post("/painel/importar-foto/confirmar", data={
+            "product_name": [corrected_name, "Produto válido"],
+            "variation": ["", ""],
+            "price": ["2.20", "4.50"],
+            "category_name": ["Lanches", "Lanches"],
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            Product.query.filter_by(restaurant_id=self.restaurant.id).count(),
+            3,
+        )
+        self.assertIsNotNone(Product.query.filter_by(
+            restaurant_id=self.restaurant.id,
+            name=corrected_name,
+        ).first())
+
+    def test_product_create_and_update_enforce_the_database_name_limit(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        accepted_name = "P" * 255
+        created = self.client.post("/painel/produtos", data={
+            "name": accepted_name,
+            "price": "3.50",
+            "category_id": str(self.category.id),
+        })
+        self.assertEqual(created.status_code, 302)
+        created_product = Product.query.filter_by(
+            restaurant_id=self.restaurant.id,
+            name=accepted_name,
+        ).one()
+
+        rejected_create = self.client.post("/painel/produtos", data={
+            "name": "P" * 256,
+            "price": "3.50",
+            "category_id": str(self.category.id),
+        })
+        self.assertEqual(rejected_create.status_code, 400)
+
+        rejected_update = self.client.post(
+            f"/painel/produtos/{created_product.id}",
+            data={
+                "name": "P" * 256,
+                "price": "3.50",
+                "category_id": str(self.category.id),
+            },
+        )
+        self.assertEqual(rejected_update.status_code, 400)
+        db.session.refresh(created_product)
+        self.assertEqual(created_product.name, accepted_name)
+
+    def test_product_name_migration_preserves_data_and_refuses_lossy_downgrade(self):
+        migration_path = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "versions"
+            / "b62f9a4c7e31_expand_product_name_limit.py"
+        )
+        spec = importlib.util.spec_from_file_location(
+            "expand_product_name_limit",
+            migration_path,
+        )
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        engine = create_engine("sqlite://")
+        try:
+            with engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "CREATE TABLE product (id INTEGER PRIMARY KEY, name VARCHAR(120) NOT NULL)"
+                )
+                connection.execute(
+                    text("INSERT INTO product (id, name) VALUES (1, 'Produto existente')")
+                )
+                with Operations.context(MigrationContext.configure(connection)):
+                    migration.upgrade()
+                self.assertEqual(
+                    connection.execute(text("SELECT name FROM product WHERE id=1")).scalar_one(),
+                    "Produto existente",
+                )
+                self.assertEqual(
+                    next(
+                        column["type"].length
+                        for column in inspect(connection).get_columns("product")
+                        if column["name"] == "name"
+                    ),
+                    255,
+                )
+                connection.execute(text(
+                    "INSERT INTO product (id, name) VALUES (2, :name)"
+                ), {"name": "N" * 121})
+                with self.assertRaises(RuntimeError):
+                    with Operations.context(MigrationContext.configure(connection)):
+                        migration.downgrade()
+                self.assertEqual(
+                    connection.execute(text("SELECT name FROM product WHERE id=2")).scalar_one(),
+                    "N" * 121,
+                )
+                connection.execute(text("DELETE FROM product WHERE id=2"))
+                with Operations.context(MigrationContext.configure(connection)):
+                    migration.downgrade()
+                self.assertEqual(
+                    next(
+                        column["type"].length
+                        for column in inspect(connection).get_columns("product")
+                        if column["name"] == "name"
+                    ),
+                    120,
+                )
+        finally:
+            engine.dispose()
+
+    @patch("app.menu_import.pytesseract.image_to_string")
+    def test_html_import_parses_pontodosabor_data_prices_categories_and_variations(self, ocr):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/importar-foto/preview", data={
+            "files": [self.menu_html_upload(PONTODOSABOR_HTML)],
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"2 categoria(s) e 6 produto(s) encontrados", response.data)
+        self.assertIn(b"Suco de laranja", response.data)
+        self.assertIn("Água mineral".encode("utf-8"), response.data)
+        self.assertIn(b"300ml", response.data)
+        self.assertIn(b"500ml", response.data)
+        self.assertIn(b"Meia por", response.data)
+        self.assertIn(b'value="22.00"', response.data)
+        self.assertIn(b'value="8.50"', response.data)
+        self.assertIn(b'value="12.50"', response.data)
+        self.assertIn(b'value="5.00"', response.data)
+        ocr.assert_not_called()
+        self.assertEqual(Product.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
+
+    def test_html_import_without_products_reports_no_items(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post(
+            "/painel/importar-foto/preview",
+            data={"files": [self.menu_html_upload(
+                "<html><script>const DATA = [{name:'Bebidas', items:[]}];</script></html>",
+            )]},
+            follow_redirects=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Nenhum produto foi reconhecido", response.data)
+
+    def test_malformed_html_is_reported_without_importing(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post(
+            "/painel/importar-foto/preview",
+            data={"files": [self.menu_html_upload(
+                "<html><script>const DATA = [{name:'Bebidas', items:[",
+            )]},
+            follow_redirects=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"N\xc3\xa3o foi poss\xc3\xadvel identificar produtos", response.data)
+        self.assertEqual(Product.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
+
+    def test_html_import_rejects_invalid_extension_and_oversized_file(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        invalid_extension = self.client.post(
+            "/painel/importar-foto/preview",
+            data={"files": [self.menu_html_upload(PONTODOSABOR_HTML, "menu.txt")]},
+            follow_redirects=True,
+        )
+        self.assertEqual(invalid_extension.status_code, 200)
+        self.assertIn(b"use JPG, JPEG, PNG", invalid_extension.data)
+
+        oversized = self.client.post(
+            "/painel/importar-foto/preview",
+            data={"files": [self.menu_html_upload(
+                b"x" * (2 * 1024 * 1024 + 1),
+                "menu.html",
+            )]},
+            follow_redirects=True,
+        )
+        self.assertEqual(oversized.status_code, 200)
+        self.assertIn(b"no m\xc3\xa1ximo 2 MB", oversized.data)
+
+    def test_html_confirmation_saves_variants_and_categories_only_for_current_restaurant(self):
+        other = Restaurant(name="Outro", slug="outro-menu-import", plan_id=self.basic.id)
+        db.session.add(other)
+        db.session.flush()
+        other_category = Category(restaurant_id=other.id, name="Bebidas")
+        db.session.add(other_category)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        preview = self.client.post("/painel/importar-foto/preview", data={
+            "files": [self.menu_html_upload(PONTODOSABOR_HTML)],
+        })
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(Product.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
+        response = self.client.post("/painel/importar-foto/confirmar", data={
+            "product_name": ["Refrigerante", "Refrigerante"],
+            "variation": ["300ml", "500ml"],
+            "price": ["8.50", "12.50"],
+            "category_name": ["Bebidas", "Bebidas"],
+        })
+        self.assertEqual(response.status_code, 302)
+        imported = Product.query.filter(
+            Product.restaurant_id == self.restaurant.id,
+            Product.name.in_(("Refrigerante (300ml)", "Refrigerante (500ml)")),
+        ).order_by(Product.name).all()
+        self.assertEqual(len(imported), 2)
+        self.assertEqual({product.price_cents for product in imported}, {850, 1250})
+        own_category = Category.query.filter_by(
+            restaurant_id=self.restaurant.id,
+            name="Bebidas",
+        ).one()
+        self.assertTrue(all(product.category_id == own_category.id for product in imported))
+        self.assertEqual(
+            Product.query.filter_by(restaurant_id=other.id).count(),
+            0,
+        )
+
+    def test_html_preview_can_be_cancelled_without_creating_records(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/importar-foto/preview", data={
+            "files": [self.menu_html_upload(PONTODOSABOR_HTML)],
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Product.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
+        self.assertEqual(self.client.get("/painel/importar-foto").status_code, 200)
+        self.assertEqual(Product.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
+
+    def test_html_confirmation_skips_duplicate_existing_products(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/importar-foto/confirmar", data={
+            "product_name": ["Hambúrguer"],
+            "variation": [""],
+            "price": ["25.90"],
+            "category_name": ["Lanches"],
+        }, follow_redirects=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"1 duplicado(s) ignorado(s)", response.data)
+        self.assertEqual(Product.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
 
     def test_restaurant_manager_cannot_open_admin_panel(self):
         self.login("manager@example.test", "Correct-Horse-Battery-2")

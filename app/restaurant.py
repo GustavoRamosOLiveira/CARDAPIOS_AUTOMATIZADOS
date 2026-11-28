@@ -8,7 +8,23 @@ from zoneinfo import ZoneInfo
 from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user
 from .extensions import db
-from .models import Category, Coupon, Order, Product, ProductAddon
+from .models import (
+    MAX_PRODUCT_NAME_LENGTH,
+    Category,
+    Coupon,
+    Order,
+    Product,
+    ProductAddon,
+)
+from .menu_import import (
+    MAX_MENU_IMAGES,
+    MAX_MENU_PRODUCTS,
+    MenuImageError,
+    MenuOcrUnavailableError,
+    extract_menu_products,
+    normalize_menu_value,
+    parse_product_price,
+)
 from .permissions import can_access_menu, has_feature, is_trial_active, require_feature, require_restaurant
 from .themes import COLOR_FIELDS, THEMES, build_theme, normalize_theme
 
@@ -36,6 +52,74 @@ def _validate_image_url(value):
     if not ((parsed.scheme == "https" and parsed.netloc) or (not parsed.scheme and value.startswith("/") and not value.startswith("//"))):
         abort(400, description="Use uma URL HTTPS ou caminho local para a imagem.")
     return value
+
+
+def _annotate_menu_import_products(products):
+    annotated = []
+    for product in products:
+        row = {
+            "name": str(product.get("name") or "").strip(),
+            "variation": str(product.get("variation") or "").strip(),
+            "price": str(product.get("price") or "").strip(),
+            "category_name": str(product.get("category_name") or "").strip(),
+        }
+        errors = {}
+        if not row["name"]:
+            errors["name"] = "Informe o nome do produto."
+        elif len(row["name"]) > MAX_PRODUCT_NAME_LENGTH:
+            errors["name"] = "Este nome é muito longo. Revise o texto para continuar."
+        elif row["variation"] and len(
+            f'{row["name"]} ({row["variation"]})'
+        ) > MAX_PRODUCT_NAME_LENGTH:
+            errors["name"] = "O nome com a variação pode ter no máximo 255 caracteres."
+        if len(row["variation"]) > 40:
+            errors["variation"] = "A variação pode ter no máximo 40 caracteres."
+        if not row["price"]:
+            errors["price"] = "Informe o preço deste produto."
+        elif parse_product_price(row["price"]) is None:
+            errors["price"] = "Informe um preço válido maior que zero."
+        if not row["category_name"]:
+            errors["category_name"] = "Informe a categoria deste produto."
+        elif len(row["category_name"]) > 80:
+            errors["category_name"] = "A categoria pode ter no máximo 80 caracteres."
+
+        if not row["name"]:
+            row["status"] = "Nome vazio"
+        elif len(row["name"]) > MAX_PRODUCT_NAME_LENGTH or (
+            "name" in errors and row["variation"]
+        ):
+            row["status"] = "Nome muito longo"
+        elif not row["price"]:
+            row["status"] = "Preço ausente"
+        elif parse_product_price(row["price"]) is None:
+            row["status"] = "Preço inválido"
+        elif errors:
+            row["status"] = "Dados incompletos"
+        else:
+            row["status"] = "Válido"
+        row["errors"] = errors
+        annotated.append(row)
+    return annotated
+
+
+def _render_menu_import_review(products, error, status=400):
+    products = _annotate_menu_import_products(products)
+    categories = Category.query.filter_by(
+        restaurant_id=current_user.restaurant_id,
+    ).order_by(Category.name).all()
+    category_count = len({
+        normalize_menu_value(product["category_name"])
+        for product in products if product["category_name"]
+    })
+    return render_template(
+        "menu_import.html",
+        categories=categories,
+        files=[],
+        products=products,
+        warnings=[],
+        category_count=category_count,
+        error=error,
+    ), status
 
 
 @bp.get("/")
@@ -168,7 +252,7 @@ def create_product():
     if limit is not None and count >= limit:
         abort(403, description="O limite de produtos do plano foi atingido.")
     name = request.form.get("name", "").strip()
-    if not name or len(name) > 120:
+    if not name or len(name) > MAX_PRODUCT_NAME_LENGTH:
         abort(400)
     product = Product(
         restaurant_id=restaurant.id, category_id=category.id, name=name,
@@ -179,6 +263,198 @@ def create_product():
     db.session.commit()
     flash("Produto criado.", "success")
     return redirect(url_for("restaurant.dashboard"))
+
+
+@bp.get("/importar-foto")
+@require_restaurant
+def menu_import():
+    return render_template(
+        "menu_import.html",
+        categories=Category.query.filter_by(
+            restaurant_id=current_user.restaurant_id,
+        ).order_by(Category.name).all(),
+        files=[],
+        products=None,
+        warnings=[],
+        error=None,
+    )
+
+
+@bp.post("/importar-foto/preview")
+@require_restaurant
+def preview_menu_import():
+    uploads = request.files.getlist("files") or request.files.getlist("images")
+    uploads = [upload for upload in uploads if upload and upload.filename]
+    if not uploads:
+        flash("Selecione ao menos uma imagem ou arquivo HTML.", "error")
+        return redirect(url_for("restaurant.menu_import"))
+    if len(uploads) > MAX_MENU_IMAGES:
+        flash(f"Envie no máximo {MAX_MENU_IMAGES} arquivos por vez.", "error")
+        return redirect(url_for("restaurant.menu_import"))
+
+    categories = Category.query.filter_by(
+        restaurant_id=current_user.restaurant_id,
+    ).order_by(Category.name).all()
+    try:
+        products, filenames, warnings, category_count = extract_menu_products(
+            uploads, categories,
+        )
+    except MenuImageError as error:
+        flash(str(error), "error")
+        return redirect(url_for("restaurant.menu_import"))
+    except MenuOcrUnavailableError as error:
+        flash(str(error), "error")
+        return redirect(url_for("restaurant.menu_import"))
+
+    if not products:
+        flash(
+            "Nenhum produto foi reconhecido. Verifique a qualidade da foto ou a estrutura DATA do HTML.",
+            "error",
+        )
+        return redirect(url_for("restaurant.menu_import"))
+    products = _annotate_menu_import_products(products)
+    return render_template(
+        "menu_import.html",
+        categories=categories,
+        files=filenames,
+        products=products,
+        warnings=warnings,
+        category_count=category_count,
+        error=None,
+    )
+
+
+@bp.post("/importar-foto/confirmar")
+@require_restaurant
+def confirm_menu_import():
+    names = request.form.getlist("product_name")
+    variations = request.form.getlist("variation")
+    prices = request.form.getlist("price")
+    category_names = request.form.getlist("category_name")
+    error = None
+    if not names or len(names) > MAX_MENU_PRODUCTS or not (
+        len(names) == len(variations) == len(prices) == len(category_names)
+    ):
+        error = "A pré-visualização é inválida. Faça o reconhecimento das imagens novamente."
+    else:
+        products = _annotate_menu_import_products([
+            {
+                "name": name,
+                "variation": variation,
+                "price": price,
+                "category_name": category_name,
+            }
+            for name, variation, price, category_name in zip(
+                names, variations, prices, category_names,
+            )
+        ])
+        if any(product["errors"] for product in products):
+            return _render_menu_import_review(
+                products,
+                "Revise os itens destacados antes de confirmar a importação.",
+            )
+
+        restaurant = current_user.restaurant
+        categories = Category.query.filter_by(
+            restaurant_id=current_user.restaurant_id,
+        ).all()
+        categories_by_name = {
+            normalize_menu_value(category.name): category
+            for category in categories
+        }
+        new_category_names = {}
+        product_specs = []
+        seen_product_keys = {
+            (
+                normalize_menu_value(product.name),
+                normalize_menu_value(product.category.name),
+            )
+            for product in Product.query.filter_by(
+                restaurant_id=restaurant.id,
+            ).all()
+        }
+        skipped_duplicates = 0
+        for product in products:
+            name = product["name"]
+            variation = product["variation"]
+            category_name = product["category_name"]
+            price_cents = parse_product_price(product["price"])
+            product_name = f"{name} ({variation})" if variation else name
+            category_key = normalize_menu_value(category_name)
+            if category_key not in categories_by_name:
+                new_category_names.setdefault(category_key, category_name)
+            product_key = (
+                normalize_menu_value(product_name),
+                category_key,
+            )
+            if product_key in seen_product_keys:
+                skipped_duplicates += 1
+                continue
+            seen_product_keys.add(product_key)
+            product_specs.append((product_name, price_cents, category_key))
+
+    if error:
+        return _render_menu_import_review(
+            [
+                {
+                    "name": name,
+                    "variation": variation,
+                    "price": price,
+                    "category_name": category_name,
+                }
+                for name, variation, price, category_name in zip(
+                    names, variations, prices, category_names,
+                )
+            ],
+            error,
+        )
+
+    category_limit = restaurant.plan.category_limit
+    if (
+        category_limit is not None
+        and len(categories) + len(new_category_names) > category_limit
+    ):
+        return _render_menu_import_review(
+            products,
+            "O limite de categorias do seu plano seria excedido. Edite ou remova algumas categorias.",
+        )
+
+    product_limit = restaurant.plan.product_limit
+    current_count = Product.query.filter_by(
+        restaurant_id=restaurant.id,
+    ).count()
+    if product_limit is not None and current_count + len(product_specs) > product_limit:
+        return _render_menu_import_review(
+            products,
+            "O limite de produtos do seu plano seria excedido. Remova alguns itens ou altere o plano.",
+        )
+
+    for category_key, category_name in new_category_names.items():
+        category = Category(
+            restaurant_id=restaurant.id,
+            name=category_name,
+        )
+        db.session.add(category)
+        categories_by_name[category_key] = category
+    db.session.flush()
+    db.session.add_all(
+        Product(
+            restaurant_id=restaurant.id,
+            category_id=categories_by_name[category_key].id,
+            name=name,
+            description="",
+            price_cents=price_cents,
+            image_url="",
+        )
+        for name, price_cents, category_key in product_specs
+    )
+    db.session.commit()
+    flash(
+        f"{len(product_specs)} produto(s) importado(s); "
+        f"{skipped_duplicates} duplicado(s) ignorado(s).",
+        "success",
+    )
+    return redirect(url_for("restaurant.dashboard") + "#produtos")
 
 
 @bp.post("/produtos/<int:product_id>/excluir")
@@ -204,7 +480,9 @@ def update_product(product_id):
     name = request.form.get("name", "").strip()
     if not category or category.restaurant_id != current_user.restaurant_id or not name or price is None or price <= 0:
         abort(400)
-    product.name = name[:120]
+    if len(name) > MAX_PRODUCT_NAME_LENGTH:
+        abort(400)
+    product.name = name
     product.description = request.form.get("description", "").strip()[:500]
     product.price_cents = price
     product.category_id = category.id

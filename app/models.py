@@ -16,6 +16,9 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
+MAX_PRODUCT_NAME_LENGTH = 255
+
+
 class User(UserMixin, db.Model):
     id = db.Column(db.Integer, primary_key=True)
     email = db.Column(db.String(255), unique=True, nullable=False, index=True)
@@ -110,7 +113,7 @@ class Product(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     restaurant_id = db.Column(db.Integer, db.ForeignKey("restaurant.id"), nullable=False, index=True)
     category_id = db.Column(db.Integer, db.ForeignKey("category.id"), nullable=False, index=True)
-    name = db.Column(db.String(120), nullable=False)
+    name = db.Column(db.String(MAX_PRODUCT_NAME_LENGTH), nullable=False)
     description = db.Column(db.String(500), nullable=False, default="")
     price_cents = db.Column(db.Integer, nullable=False)
     image_url = db.Column(db.String(500), nullable=False, default="")

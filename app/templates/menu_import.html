@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Importar cardápio{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><p class="eyebrow">{{ current_user.restaurant.name }}</p><h1>Importar cardápio</h1><p class="muted">Escolha foto ou HTML; revise e confirme antes de salvar.</p></div>
+  <a class="button secondary" href="{{ url_for('restaurant.dashboard') }}#produtos">Voltar ao painel</a>
+</div>
+{% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
+{% if products is none %}
+<section class="panel">
+  <h2>Escolha o formato de importação</h2>
+  <p><strong>Importar por foto:</strong> OCR local com Tesseract. <strong>Importar por HTML:</strong> extrai a estrutura DATA sem executar JavaScript.</p>
+  <p>Envie até 5 arquivos JPG, JPEG, PNG, WebP, HTML ou HTM, com no máximo 2 MB cada e 10 MB no total.</p>
+  <form method="post" enctype="multipart/form-data" action="{{ url_for('restaurant.preview_menu_import') }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Fotos ou arquivo HTML do cardápio
+      <input id="menu-files" type="file" name="files" accept=".jpg,.jpeg,.png,.webp,.html,.htm,image/jpeg,image/png,image/webp,text/html" multiple required>
+    </label>
+    <div id="file-previews" class="upload-previews" aria-live="polite"></div>
+    <button class="button" type="submit">Analisar arquivos e revisar</button>
+  </form>
+</section>
+{% else %}
+<section class="panel">
+  <p class="notice success">{{ category_count }} categoria(s) e {{ products|length }} produto(s) encontrados. Confira os dados antes de confirmar.</p>
+  {% set invalid_count = products|selectattr("errors")|list|length %}
+  {% if invalid_count %}<p class="notice info">{{ invalid_count }} item(ns) precisam de revisão. Corrija os campos destacados ou remova os itens antes de continuar.</p>{% endif %}
+  <h2>Arquivos analisados</h2>
+  <ul class="import-file-list">{% for filename in files %}<li>{{ filename }}</li>{% endfor %}</ul>
+  {% for warning in warnings %}<p class="notice info">{{ warning }}</p>{% endfor %}
+</section>
+<section class="panel">
+  <h2>Revise os produtos encontrados</h2>
+  <p class="muted">Confira nome, variação, preço e categoria. Preços não reconhecidos ficaram em branco. Variações serão salvas como produtos separados porque o catálogo atual não tem grupos de opções.</p>
+  <form method="post" action="{{ url_for('restaurant.confirm_menu_import') }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <datalist id="menu-categories">{% for category in categories %}<option value="{{ category.name }}">{% endfor %}</datalist>
+    <div class="table-wrap">
+      <table class="import-table">
+        <thead><tr><th>Nome</th><th>Variação</th><th>Preço (R$)</th><th>Categoria</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+        {% for product in products %}
+          <tr class="{% if product.errors %}import-row-invalid{% endif %}">
+            <td>
+              <input name="product_name" value="{{ product.name }}" maxlength="255" class="{% if product.errors.name %}import-field-invalid{% endif %}" aria-invalid="{{ 'true' if product.errors.name else 'false' }}" aria-label="Nome do produto {{ loop.index }}">
+              <small class="muted">Máximo: 255 caracteres.</small>
+              {% if product.errors.name %}<small class="import-field-error">{{ product.errors.name }}</small>{% endif %}
+            </td>
+            <td>
+              <input name="variation" value="{{ product.variation }}" maxlength="40" class="{% if product.errors.variation %}import-field-invalid{% endif %}" aria-invalid="{{ 'true' if product.errors.variation else 'false' }}" aria-label="Variação do produto {{ loop.index }}">
+              {% if product.errors.variation %}<small class="import-field-error">{{ product.errors.variation }}</small>{% endif %}
+            </td>
+            <td>
+              <input name="price" type="text" inputmode="decimal" value="{{ product.price }}" class="{% if product.errors.price %}import-field-invalid{% endif %}" aria-invalid="{{ 'true' if product.errors.price else 'false' }}" aria-label="Preço do produto {{ loop.index }}">
+              {% if product.errors.price %}<small class="import-field-error">{{ product.errors.price }}</small>{% endif %}
+            </td>
+            <td>
+              <input name="category_name" value="{{ product.category_name }}" maxlength="80" list="menu-categories" class="{% if product.errors.category_name %}import-field-invalid{% endif %}" aria-invalid="{{ 'true' if product.errors.category_name else 'false' }}" aria-label="Categoria do produto {{ loop.index }}">
+              {% if product.errors.category_name %}<small class="import-field-error">{{ product.errors.category_name }}</small>{% endif %}
+            </td>
+            <td><span class="import-status {% if product.errors %}import-status-invalid{% endif %}">{{ product.status }}</span></td>
+            <td><button class="link-button danger" type="button" data-remove-import-item>Remover</button></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="page-heading"><a class="button secondary" href="{{ url_for('restaurant.menu_import') }}">Cancelar</a><button class="button" type="submit">Confirmar importação</button></div>
+  </form>
+</section>
+{% endif %}
+<script src="{{ url_for('static', filename='menu-import.js') }}" defer></script>
+{% endblock %}

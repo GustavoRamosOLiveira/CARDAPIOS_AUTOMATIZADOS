@@ -17,7 +17,7 @@
     <button class="button" type="submit">Salvar informações</button>
   </form>
 </section>
-<section class="panel">
+<section class="panel" id="categorias">
   <h2>Categorias</h2>
   <form method="post" action="{{ url_for('restaurant.create_category') }}" class="inline-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="name" placeholder="Nova categoria" required>
@@ -37,7 +37,7 @@
   {% if categories %}
   <form method="post" action="{{ url_for('restaurant.create_product') }}" class="form-grid">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <label>Nome<input name="name" required></label><label>Preço (R$)<input name="price" type="number" min="0.01" step="0.01" required></label>
+    <label>Nome<input name="name" maxlength="255" required></label><label>Preço (R$)<input name="price" type="number" min="0.01" step="0.01" required></label>
     <label>Categoria<select name="category_id">{% for category in categories %}<option value="{{ category.id }}">{{ category.name }}</option>{% endfor %}</select></label>
     <label>URL da imagem<input name="image_url" type="url" placeholder="https://..."></label>
     <label class="wide">Descrição<input name="description"></label>
@@ -45,12 +45,12 @@
   </form>
   {% else %}<p>Cadastre uma categoria antes de criar produtos.</p>{% endif %}
 </section>
-<section class="panel"><h2>Produtos</h2>
+<section class="panel" id="produtos"><div class="page-heading"><h2>Produtos</h2><a class="button secondary" href="{{ url_for('restaurant.menu_import') }}">Importar cardápio</a></div>
 {% for product in products %}
   <details class="record"><summary><strong>{{ product.name }}</strong> · {{ product.price_cents|brl }} · {{ product.category.name }}</summary>
     <form method="post" action="{{ url_for('restaurant.update_product', product_id=product.id) }}" class="form-grid compact">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <label>Nome<input name="name" value="{{ product.name }}" required></label><label>Preço (R$)<input name="price" type="number" min="0.01" step="0.01" value="{{ '%.2f'|format(product.price_cents/100) }}" required></label>
+      <label>Nome<input name="name" value="{{ product.name }}" maxlength="255" required></label><label>Preço (R$)<input name="price" type="number" min="0.01" step="0.01" value="{{ '%.2f'|format(product.price_cents/100) }}" required></label>
       <label>Categoria<select name="category_id">{% for category in categories %}<option value="{{ category.id }}" {% if category.id == product.category_id %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select></label>
       <label>Imagem<input name="image_url" type="url" value="{{ product.image_url }}"></label>
       <label class="wide">Descrição<input name="description" value="{{ product.description }}"></label>
