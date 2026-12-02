@@ -43,6 +43,7 @@ from app.models import (
     User,
     WebhookEvent,
 )
+from app.menu_import import MenuOcrUnavailableError, _read_ocr
 from app.permissions import can_access_menu, is_trial_active
 from app.restaurant import ORDER_STATUSES
 from app.billing import valid_signature
@@ -70,6 +71,85 @@ const DATA = [
 ];
 </script>
 </body></html>"""
+
+
+class VercelConfigurationTestCase(unittest.TestCase):
+    def app_config(self, **overrides):
+        config = {
+            "TESTING": True,
+            "SECRET_KEY": "vercel-config-test-secret-key-at-least-32",
+            "VERCEL": True,
+            "SQLALCHEMY_DATABASE_URI": "postgres://user:password@db.example.test:5432/cardapios",
+            "APP_BASE_URL": "https://cardapios.example.test",
+            "SESSION_COOKIE_SECURE": False,
+        }
+        config.update(overrides)
+        return config
+
+    def test_vercel_configuration_uses_postgresql_psycopg_and_secure_cookies(self):
+        app = create_app(self.app_config())
+
+        self.assertEqual(
+            app.config["SQLALCHEMY_DATABASE_URI"],
+            "postgresql+psycopg://user:password@db.example.test:5432/cardapios",
+        )
+        self.assertTrue(app.config["SESSION_COOKIE_SECURE"])
+        self.assertEqual(app.config["PREFERRED_URL_SCHEME"], "https")
+        self.assertEqual(app.config["MENU_IMPORT_MAX_UPLOAD_BYTES"], 4 * 1024 * 1024)
+        self.assertEqual(app.config["SQLALCHEMY_ENGINE_OPTIONS"]["pool_size"], 1)
+
+    def test_vercel_rejects_sqlite(self):
+        with self.assertRaisesRegex(RuntimeError, "PostgreSQL"):
+            create_app(self.app_config(SQLALCHEMY_DATABASE_URI="sqlite://"))
+
+    def test_vercel_requires_https_app_base_url(self):
+        with self.assertRaisesRegex(RuntimeError, "HTTPS"):
+            create_app(self.app_config(APP_BASE_URL="http://cardapios.example.test"))
+
+
+class OcrAdapterTestCase(unittest.TestCase):
+    def test_configured_reader_is_used_without_tesseract(self):
+        image = object()
+        reader = Mock(return_value="Texto reconhecido")
+        app = create_app({
+            "TESTING": True,
+            "SECRET_KEY": "ocr-adapter-test-secret-key-at-least-32",
+            "SQLALCHEMY_DATABASE_URI": "sqlite://",
+            "MENU_OCR_READER": reader,
+        })
+
+        with app.app_context():
+            self.assertEqual(_read_ocr(image), "Texto reconhecido")
+
+        reader.assert_called_once_with(image)
+
+    def test_configured_reader_must_return_text(self):
+        app = create_app({
+            "TESTING": True,
+            "SECRET_KEY": "ocr-adapter-test-secret-key-at-least-32",
+            "SQLALCHEMY_DATABASE_URI": "sqlite://",
+            "MENU_OCR_READER": Mock(return_value=None),
+        })
+
+        with app.app_context(), self.assertRaises(MenuOcrUnavailableError):
+            _read_ocr(object())
+
+    def test_vercel_does_not_assume_tesseract_is_installed(self):
+        app = create_app({
+            "TESTING": True,
+            "SECRET_KEY": "vercel-ocr-test-secret-key-at-least-32",
+            "VERCEL": True,
+            "SQLALCHEMY_DATABASE_URI": "postgresql+psycopg://user:password@db.example.test/cardapios",
+            "APP_BASE_URL": "https://cardapios.example.test",
+        })
+
+        with app.app_context(), patch(
+            "app.menu_import.pytesseract.image_to_string",
+        ) as tesseract:
+            with self.assertRaisesRegex(MenuOcrUnavailableError, "Vercel"):
+                _read_ocr(object())
+
+        tesseract.assert_not_called()
 
 
 class PlatformTestCase(unittest.TestCase):
@@ -114,6 +194,7 @@ class PlatformTestCase(unittest.TestCase):
     def tearDown(self):
         db.session.remove()
         db.drop_all()
+        db.engine.dispose()
         self.context.pop()
 
     def login(self, email, password):
@@ -1764,7 +1845,7 @@ class PlatformTestCase(unittest.TestCase):
                 )
                 connection.execute(text(
                     "UPDATE restaurant SET subscription_due_date=:due_date WHERE id=1"
-                ), {"due_date": date(2027, 1, 1)})
+                ), {"due_date": date(2027, 1, 1).isoformat()})
                 with self.assertRaises(RuntimeError):
                     with Operations.context(MigrationContext.configure(connection)):
                         migration.downgrade()

@@ -9,8 +9,8 @@
 {% if products is none %}
 <section class="panel">
   <h2>Escolha o formato de importação</h2>
-  <p><strong>Importar por foto:</strong> OCR local com Tesseract. <strong>Importar por HTML:</strong> extrai a estrutura DATA sem executar JavaScript.</p>
-  <p>Envie até 5 arquivos JPG, JPEG, PNG, WebP, HTML ou HTM, com no máximo 2 MB cada e 10 MB no total.</p>
+  <p><strong>Importar por foto:</strong> OCR com Tesseract; na Vercel, fica indisponível sem um adaptador validado. <strong>Importar por HTML:</strong> extrai a estrutura DATA sem executar JavaScript.</p>
+  <p>Envie até 5 arquivos JPG, JPEG, PNG, WebP, HTML ou HTM, com no máximo 2 MB cada e {{ menu_import_max_mb }} MB no total.</p>
   <form method="post" enctype="multipart/form-data" action="{{ url_for('restaurant.preview_menu_import') }}" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label>Fotos ou arquivo HTML do cardápio

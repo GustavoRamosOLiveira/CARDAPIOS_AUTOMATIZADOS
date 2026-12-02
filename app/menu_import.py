@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
 import pytesseract
+from flask import current_app
 from PIL import Image, ImageOps, UnidentifiedImageError
 from werkzeug.utils import secure_filename
 
@@ -187,6 +188,20 @@ def _read_image(path, filename, expected_format):
 
 
 def _read_ocr(image):
+    reader = current_app.config.get("MENU_OCR_READER")
+    if reader is not None:
+        text = reader(image)
+        if not isinstance(text, str):
+            raise MenuOcrUnavailableError("O serviço de OCR configurado retornou um resultado inválido.")
+        return text
+
+    if current_app.config.get("VERCEL"):
+        raise MenuOcrUnavailableError(
+            "OCR por foto indisponível neste ambiente: a Vercel não garante o "
+            "executável Tesseract nem o idioma português. Use a importação HTML "
+            "ou configure um adaptador OCR validado."
+        )
+
     tesseract_cmd = os.getenv("TESSERACT_CMD", "").strip()
     pytesseract.pytesseract.tesseract_cmd = tesseract_cmd or "tesseract"
     try:

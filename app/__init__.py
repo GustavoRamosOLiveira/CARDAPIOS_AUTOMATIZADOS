@@ -2,24 +2,46 @@ import json
 import os
 from pathlib import Path
 from datetime import timezone
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from flask import Flask, render_template, request
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .extensions import csrf, db, login_manager, migrate
 from .menu_import import MAX_MENU_UPLOAD_BYTES
 
 load_dotenv()
 
+
+def _normalize_database_url(database_url):
+    scheme, separator, remainder = database_url.partition("://")
+    if separator and scheme.lower() in {"postgres", "postgresql"}:
+        return f"postgresql+psycopg://{remainder}"
+    return database_url
+
+
 def create_app(test_config=None):
     app = Flask(__name__, instance_relative_config=True)
+    is_vercel = os.getenv("VERCEL", "") == "1"
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if database_url:
+        database_uri = _normalize_database_url(database_url)
+    else:
+        database_uri = "sqlite:///" + str(Path(app.instance_path) / "cardapios.db")
+
     app.config.from_mapping(
         SECRET_KEY=os.getenv("SECRET_KEY", ""),
-        SQLALCHEMY_DATABASE_URI=os.getenv(
-            "DATABASE_URL", "sqlite:///" + str(Path(app.instance_path) / "cardapios.db")
-        ),
+        SQLALCHEMY_DATABASE_URI=database_uri,
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
+        VERCEL=is_vercel,
+        MENU_IMPORT_MAX_UPLOAD_BYTES=(
+            min(MAX_MENU_UPLOAD_BYTES, 4 * 1024 * 1024)
+            if is_vercel else MAX_MENU_UPLOAD_BYTES
+        ),
+        MENU_OCR_READER=None,
         APP_BASE_URL=os.getenv("APP_BASE_URL", "http://localhost:5000").rstrip("/"),
         MERCADOPAGO_ENVIRONMENT=os.getenv("MERCADOPAGO_ENVIRONMENT", "").strip().lower(),
         MERCADOPAGO_SANDBOX_ACCESS_TOKEN=os.getenv("MERCADOPAGO_SANDBOX_ACCESS_TOKEN", ""),
@@ -34,10 +56,31 @@ def create_app(test_config=None):
     )
     if test_config:
         app.config.update(test_config)
+    if test_config and "MENU_IMPORT_MAX_UPLOAD_BYTES" not in test_config:
+        app.config["MENU_IMPORT_MAX_UPLOAD_BYTES"] = (
+            min(MAX_MENU_UPLOAD_BYTES, 4 * 1024 * 1024)
+            if app.config["VERCEL"] else MAX_MENU_UPLOAD_BYTES
+        )
     if len(app.config["SECRET_KEY"]) < 32:
         raise RuntimeError("SECRET_KEY precisa conter pelo menos 32 caracteres aleatórios.")
 
-    Path(app.instance_path).mkdir(parents=True, exist_ok=True)
+    if app.config["VERCEL"]:
+        database_uri = _normalize_database_url(app.config["SQLALCHEMY_DATABASE_URI"])
+        if not database_uri.startswith("postgresql+psycopg://"):
+            raise RuntimeError("Na Vercel, configure DATABASE_URL para PostgreSQL com psycopg 3.")
+        app.config["SQLALCHEMY_DATABASE_URI"] = database_uri
+        base_url = urlsplit(app.config["APP_BASE_URL"])
+        if base_url.scheme != "https" or not base_url.hostname:
+            raise RuntimeError("Na Vercel, APP_BASE_URL deve ser uma URL HTTPS válida.")
+        app.config["SESSION_COOKIE_SECURE"] = True
+        app.config["PREFERRED_URL_SCHEME"] = "https"
+        engine_options = dict(app.config.get("SQLALCHEMY_ENGINE_OPTIONS", {}))
+        engine_options.update(pool_size=1, max_overflow=0, pool_recycle=300)
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = engine_options
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+    else:
+        Path(app.instance_path).mkdir(parents=True, exist_ok=True)
+
     db.init_app(app)
     migrate.init_app(app, db)
     login_manager.init_app(app)
@@ -45,7 +88,7 @@ def create_app(test_config=None):
     @app.before_request
     def set_menu_import_upload_limit():
         if request.endpoint == "restaurant.preview_menu_import":
-            request.max_content_length = MAX_MENU_UPLOAD_BYTES
+            request.max_content_length = app.config["MENU_IMPORT_MAX_UPLOAD_BYTES"]
 
     csrf.init_app(app)
     login_manager.login_view = "auth.login"
@@ -72,7 +115,10 @@ def create_app(test_config=None):
         features = {}
         if current_user.is_authenticated and current_user.restaurant:
             features = plan_features(current_user.restaurant)
-        return {"plan_features": features}
+        return {
+            "plan_features": features,
+            "menu_import_max_mb": app.config["MENU_IMPORT_MAX_UPLOAD_BYTES"] // (1024 * 1024),
+        }
 
     @app.template_filter("local_datetime")
     def local_datetime(value):

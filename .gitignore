@@ -1,5 +1,6 @@
 .venv/
 venv/
+.vercel/
 __pycache__/
 *.py[cod]
 instance/
@@ -15,3 +16,5 @@ instance/
 .ruff_cache/
 .pytest_cache/
 *.log
+.neon
+node_modules/

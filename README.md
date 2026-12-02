@@ -12,17 +12,18 @@ Aplicação Flask multiempresa para gestão de cardápios e pedidos de restauran
 - `app/billing.py`: checkout recorrente Mercado Pago e webhooks autenticados por HMAC.
 - `app/templates` e `app/static`: interface responsiva em HTML, CSS e JavaScript.
 - SQLAlchemy usa SQLite por padrão e aceita PostgreSQL através de `DATABASE_URL`.
+- [Preparação para hospedagem na Vercel](DEPLOY_VERCEL.md): configuração de PostgreSQL, variáveis de ambiente, assets e limitações do OCR.
 
 No painel do restaurante, **Aparência do Cardápio** oferece seis temas prontos, modo claro/escuro e prévia móvel ao vivo. O Básico pode escolher temas; Profissional também edita as cores e o logotipo; Premium inclui banner, texto de destaque e estilo dos cards. As preferências ficam no `theme_json` de cada restaurante e são validadas no backend conforme o plano.
 
-O acesso manual do administrador (`free` ou `blocked`) tem precedência sobre pagamentos. No modo automático, um cardápio somente é liberado com assinatura autorizada **e** pagamento aprovado recebido e consultado no Mercado Pago; a aprovação deixa de valer após 35 dias sem nova renovação confirmada. Um restaurante fictício de demonstração é criado no primeiro boot com cortesia manual até decisão administrativa; configure os dados do seu estabelecimento antes de uso real.
+O acesso manual do administrador (`free` ou `blocked`) tem precedência sobre pagamentos. No modo automático, um cardápio somente é liberado com assinatura autorizada **e** pagamento aprovado recebido e consultado no Mercado Pago; a aprovação deixa de valer após 35 dias sem nova renovação confirmada. No preparo de um banco novo, `seed-data` cria um restaurante fictício de demonstração e `configure-demo-restaurant` concede cortesia manual a ele; configure os dados do estabelecimento antes de uso real.
 
 ## Executar localmente
 
 1. Crie um ambiente virtual e instale as dependências:
 
    ```powershell
-   py -m venv .venv
+   py -3.12 -m venv .venv
    .\.venv\Scripts\Activate.ps1
    pip install -r requirements.txt
    ```
@@ -30,9 +31,10 @@ O acesso manual do administrador (`free` ou `blocked`) tem precedência sobre pa
 2. Copie `.env.example` para `.env` e configure ao menos:
    - `SECRET_KEY`: segredo aleatório longo; não use o exemplo em produção.
    - `ADMIN_EMAIL` e `ADMIN_PASSWORD`: e-mail e senha inicial (entre 8 e 256 caracteres) do administrador principal. Sem ambos, o bootstrap não cria conta.
-   -    `DATABASE_URL`: por padrão SQLite local; para PostgreSQL use uma URL como `postgresql+psycopg://usuario:senha@host:5432/banco`.
+   - `DATABASE_URL`: por padrão SQLite local; para PostgreSQL use uma URL como `postgresql+psycopg://usuario:senha@host:5432/banco`.
    - `APP_BASE_URL`: URL pública HTTPS usada em links de assinatura e QR Code.
-   - `COOKIE_SECURE=true` quando servido em HTTPS.
+   - `COOKIE_SECURE=true` quando servido em HTTPS. A Vercel força cookies seguros.
+   - `TESSERACT_CMD`: opcional localmente quando o executável Tesseract não estiver no `PATH`.
 3. Inicialize o esquema e os dados fixos e execute:
 
    ```powershell
@@ -86,7 +88,9 @@ A alteração passa a valer para novos checkouts. Uma assinatura já criada cons
 
 No painel administrativo, a seção **Gestão manual de assinaturas** permite registrar, editar ou limpar a data de vencimento de cada restaurante. As datas geram avisos para vencimentos próximos ou ultrapassados, mas nunca bloqueiam o acesso automaticamente. Para interromper o serviço, use **Bloquear restaurante** e, para restaurá-lo, **Desbloquear restaurante**; o motivo opcional e as alterações ficam registrados no histórico administrativo existente. O bloqueio não remove produtos, pedidos ou configurações.
 
-O acesso manual/cortesia e o acesso por pagamento confirmado continuam seguindo as regras atuais. Recebimentos manuais devem ser tratados pelo administrador; esta função não cria cobranças nem integra um novo gateway. A nova migration adiciona `restaurant.subscription_due_date` como coluna nullable. Aplique-a com `.\.venv\Scripts\python.exe -m flask --app run.py db upgrade` após backup. Restaurantes existentes ficam sem vencimento definido até que a data seja preenchida.
+Para operar inicialmente com Pix confirmado fora da aplicação, o administrador principal pode abrir **Administração → Restaurantes**, manter **Estabelecimento ativo** marcado e selecionar **Liberar manualmente / cortesia** em **Acesso manual**. Salvar concede acesso ao painel e ao cardápio público sem exigir credenciais ou checkout Mercado Pago; a alteração fica na auditoria administrativa como atualização do acesso. Se o restaurante estiver bloqueado, use primeiro **Desbloquear restaurante** e depois confirme o acesso manual.
+
+Registre também a data em **Gestão manual de assinaturas** e atualize-a após cada renovação confirmada. A data gera avisos, mas **não bloqueia o acesso automaticamente**: ao vencer, o administrador precisa usar **Bloquear restaurante** até confirmar uma renovação. O modo manual não cria cobrança nem registra comprovante, valor ou identificador da transação Pix; mantenha essa comprovação no processo financeiro externo. O painel financeiro e a receita acumulada mostram pagamentos confirmados pelo Mercado Pago, não os recebimentos Pix manuais. A nova migration adiciona `restaurant.subscription_due_date` como coluna nullable. Aplique-a com `.\.venv\Scripts\python.exe -m flask --app run.py db upgrade` após backup. Restaurantes existentes ficam sem vencimento definido até que a data seja preenchida.
 
 ## Restaurante de demonstração
 
@@ -94,15 +98,21 @@ O restaurante fictício inicial usa `/restaurante-demo`, recebe o plano Premium 
 
 ## Testes
 
+Para instalar o runner opcional:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install pytest
+```
+
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Os testes cobrem seed dos planos/cortesia, precedência administrativa, preços calculados no servidor, isolamento entre empresas, limites de plano, autenticidade de assinatura e processamento de webhooks. Os cenários de pagamento aprovado usam respostas mockadas; não fazem chamadas externas nem criam cobranças reais.
+Com `pytest` instalado, também execute `.\.venv\Scripts\python.exe -m pytest -q -W default` para verificar os testes e warnings. Os testes cobrem seed dos planos/cortesia, precedência administrativa, preços calculados no servidor, isolamento entre empresas, limites de plano, autenticidade de assinatura e processamento de webhooks. Os cenários de pagamento aprovado usam respostas mockadas; não fazem chamadas externas nem criam cobranças reais.
 
 ## Importar cardápio por foto ou HTML
 
-No painel do restaurante, em **Produtos**, selecione **Importar cardápio**. O mesmo fluxo aceita até cinco arquivos JPG, JPEG, PNG, WebP, HTML ou HTM (até 2 MB cada; limite total de 10 MB). Fotos são processadas localmente com OCR; arquivos HTML são lidos como texto e o importador procura uma declaração literal `const DATA` com categorias e itens. O parser JSON5 não executa scripts. Os nomes, preços e categorias sugeridos aparecem para revisão; categorias que ainda não existem são criadas somente após a confirmação. O sistema ignora produtos repetidos na prévia e produtos já cadastrados na mesma categoria.
+No painel do restaurante, em **Produtos**, selecione **Importar cardápio**. O mesmo fluxo aceita até cinco arquivos JPG, JPEG, PNG, WebP, HTML ou HTM (até 2 MB cada; limite total de 10 MB). PDF não é aceito. Fotos são processadas localmente com OCR; arquivos HTML são lidos como texto e o importador procura uma declaração literal `const DATA` com categorias e itens. O parser JSON5 não executa scripts. Os nomes, preços e categorias sugeridos aparecem para revisão; categorias que ainda não existem são criadas somente após a confirmação. O sistema ignora produtos repetidos na prévia e produtos já cadastrados na mesma categoria.
 
 O catálogo atual não tem um grupo de variações com preço próprio. Assim, tamanhos/opções extraídos do HTML são apresentados na revisão e salvos como produtos separados com o rótulo da variação no nome (por exemplo, `Suco (300ml)`). Adicionais existentes continuam sendo extras opcionais e não são usados para simular tamanhos. Corrija os valores, categorias e variações, ou remova linhas, antes de confirmar. Para testar o formato Ponto do Sabor, envie o arquivo `PONTODOSABOR.HTML` pela opção **Importar por HTML** e confira a contagem e os itens na prévia.
 
@@ -113,4 +123,4 @@ Além das dependências Python instaladas com `pip install -r requirements.txt`,
 - **Windows:** instale o Tesseract OCR (por exemplo, o instalador mantido pela UB Mannheim) e selecione o idioma Portuguese durante a instalação. Se o executável não estiver no `PATH`, no PowerShell defina `$env:TESSERACT_CMD = 'C:\Program Files\Tesseract-OCR\tesseract.exe'` para a sessão atual; use `setx TESSERACT_CMD "C:\Program Files\Tesseract-OCR\tesseract.exe"` para persistir e reinicie o terminal/aplicação.
 - **Debian/Ubuntu Linux:** execute `sudo apt update` e `sudo apt install tesseract-ocr tesseract-ocr-por`. Em outras distribuições, instale os pacotes Tesseract e dados de idioma português equivalentes. Se necessário, defina `TESSERACT_CMD=/usr/bin/tesseract` no ambiente do processo.
 
-O OCR é executado no próprio servidor por `pytesseract`; nenhuma imagem é enviada a serviços externos. Arquivos de imagem temporários usam nomes aleatórios e são apagados ao terminar o processamento. Fotos desfocadas, inclinadas, com baixo contraste, fontes decorativas ou preços em formatos incomuns podem ser lidos incorretamente ou não reconhecidos. O HTML só é compatível se contiver `DATA` como literal JSON5 e as propriedades `name`, `items`, `d` e `p` (o campo `c` é opcional); estruturas que dependam de executar código, referências ou outros formatos não são interpretadas. A identificação automática de categoria por foto só ocorre quando a linha coincide com uma categoria já cadastrada. Revise os resultados: o sistema não interpreta ingredientes nem inventa descrições, nomes ou preços.
+O OCR é executado localmente por `pytesseract`; nenhuma imagem é enviada a serviços externos. Arquivos de imagem temporários usam nomes aleatórios e são apagados ao terminar o processamento. A Vercel não garante Tesseract ou os dados `por`, então o app recusa explicitamente OCR por foto naquele runtime em vez de presumir que os binários existam; a importação por HTML permanece disponível. Fotos desfocadas, inclinadas, com baixo contraste, fontes decorativas ou preços em formatos incomuns podem ser lidos incorretamente ou não reconhecidos. O HTML só é compatível se contiver `DATA` como literal JSON5 e as propriedades `name`, `items`, `d` e `p` (o campo `c` é opcional); estruturas que dependam de executar código, referências ou outros formatos não são interpretadas. A identificação automática de categoria por foto só ocorre quando a linha coincide com uma categoria já cadastrada. Revise os resultados: o sistema não interpreta ingredientes nem inventa descrições, nomes ou preços.
