@@ -75,6 +75,10 @@ Para testes sandbox, use contas de teste e credenciais obtidas no ambiente **Tes
 
 Os preços comerciais oficiais ficam em `app/plan_prices.py` (centavos de BRL). O painel administrativo só permite ajustar limites; o preço exibido e o valor enviado ao Mercado Pago são lidos dessa referência do código. O endpoint administrativo rejeita requisições que tentem enviar um campo `price`.
 
+Preços atuais para novas contratações: **Básico R$ 20,00**, **Profissional R$ 30,00** e **Premium R$ 50,00**. Assinaturas e pagamentos existentes mantêm os valores históricos.
+
+Todos os planos permitem pedidos de entrega pelo WhatsApp. No Básico, como não há configuração de taxas de entrega, o total permanece parcial até o restaurante confirmar a taxa; retirada não está incluída nesse plano.
+
 Para uma alteração futura, um desenvolvedor autorizado deve:
 
 1. Atualizar os valores correspondentes em `PLAN_PRICES_CENTS` em `app/plan_prices.py`, revisar os testes e implantar a versão aprovada.
@@ -98,17 +102,15 @@ O restaurante fictício inicial usa `/restaurante-demo`, recebe o plano Premium 
 
 ## Testes
 
-Para instalar o runner opcional:
+Instale as dependências de desenvolvimento e execute os dois runners:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install pytest
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m unittest discover -v
+.\.venv\Scripts\python.exe -m pytest -q -W default
 ```
 
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-```
-
-Com `pytest` instalado, também execute `.\.venv\Scripts\python.exe -m pytest -q -W default` para verificar os testes e warnings. Os testes cobrem seed dos planos/cortesia, precedência administrativa, preços calculados no servidor, isolamento entre empresas, limites de plano, autenticidade de assinatura e processamento de webhooks. Os cenários de pagamento aprovado usam respostas mockadas; não fazem chamadas externas nem criam cobranças reais.
+Os testes cobrem seed dos planos/cortesia, precedência administrativa, preços calculados no servidor, isolamento entre empresas, limites de plano, autenticidade de assinatura e processamento de webhooks. As migrações são exercitadas em SQLite temporário isolado; restrições compostas e índices relevantes também são compilados para SQLite e PostgreSQL. Os cenários de pagamento aprovado usam respostas mockadas; não fazem chamadas externas nem criam cobranças reais.
 
 ## Importar cardápio por foto ou HTML
 

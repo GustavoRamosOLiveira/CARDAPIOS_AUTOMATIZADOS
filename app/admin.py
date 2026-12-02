@@ -8,8 +8,10 @@ from .models import (
     MAX_PASSWORD_LENGTH,
     MIN_PASSWORD_LENGTH,
     AuditLog,
+    Category,
     Payment,
     Plan,
+    Product,
     Restaurant,
     Subscription,
     User,
@@ -117,8 +119,14 @@ def _subscription_dashboard_data(restaurants):
 def audit(action, target_type, target_id, details=None):
     from flask_login import current_user
 
+    restaurant_id = (
+        int(target_id)
+        if target_type == "restaurant" and str(target_id).isdigit()
+        else current_user.restaurant_id
+    )
     db.session.add(AuditLog(
         actor_id=current_user.id,
+        restaurant_id=restaurant_id,
         action=action,
         target_type=target_type,
         target_id=str(target_id),
@@ -167,7 +175,7 @@ def create_restaurant():
     phone = re.sub(r"\D", "", request.form.get("phone", ""))[:30]
     plan = Plan.query.filter_by(slug=request.form.get("plan"), is_active=True).first()
     slug = slugify(request.form.get("slug", "") or name)[:80]
-    if not name or not slug or not plan or not _valid_email(email) or not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH or (phone and len(phone) < 10):
+    if not name or len(name) > 120 or not slug or not plan or not _valid_email(email) or not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH or (phone and len(phone) < 10):
         flash(f"Informe nome, plano, e-mail e senha com pelo menos {MIN_PASSWORD_LENGTH} caracteres.", "error")
         return redirect(url_for("admin.dashboard"))
     if Restaurant.query.filter_by(slug=slug).first() or User.query.filter_by(email=email).first():
@@ -204,16 +212,20 @@ def update_restaurant(restaurant_id):
     name = request.form.get("name", "").strip()
     slug = slugify(request.form.get("slug", "") or name)[:80]
     phone = re.sub(r"\D", "", request.form.get("phone", ""))[:30]
-    if not name or not slug or (phone and len(phone) < 10):
+    if not name or len(name) > 120 or not slug or (phone and len(phone) < 10):
         abort(400)
     collision = Restaurant.query.filter(Restaurant.slug == slug, Restaurant.id != restaurant.id).first()
     if collision:
         flash("Esse link já está em uso.", "error")
         return redirect(url_for("admin.dashboard"))
-    if plan.product_limit is not None and len(restaurant.products) > plan.product_limit:
+    if plan.product_limit is not None and Product.query.filter_by(
+        restaurant_id=restaurant.id, is_active=True,
+    ).count() > plan.product_limit:
         flash("O restaurante excede o limite de produtos do plano escolhido.", "error")
         return redirect(url_for("admin.dashboard"))
-    if plan.category_limit is not None and len(restaurant.categories) > plan.category_limit:
+    if plan.category_limit is not None and Category.query.filter_by(
+        restaurant_id=restaurant.id, is_active=True,
+    ).count() > plan.category_limit:
         flash("O restaurante excede o limite de categorias do plano escolhido.", "error")
         return redirect(url_for("admin.dashboard"))
     restaurant.name = name
@@ -383,10 +395,14 @@ def update_plan(plan_id):
     new_product_limit = int(product_limit) if product_limit else None
     new_category_limit = int(category_limit) if category_limit else None
     for restaurant in Restaurant.query.filter_by(plan_id=plan.id).all():
-        if new_product_limit is not None and len(restaurant.products) > new_product_limit:
+        if new_product_limit is not None and Product.query.filter_by(
+            restaurant_id=restaurant.id, is_active=True,
+        ).count() > new_product_limit:
             flash(f"{restaurant.name} excede o novo limite de produtos. Realoque produtos antes de reduzir o limite.", "error")
             return redirect(url_for("admin.dashboard"))
-        if new_category_limit is not None and len(restaurant.categories) > new_category_limit:
+        if new_category_limit is not None and Category.query.filter_by(
+            restaurant_id=restaurant.id, is_active=True,
+        ).count() > new_category_limit:
             flash(f"{restaurant.name} excede o novo limite de categorias. Realoque categorias antes de reduzir o limite.", "error")
             return redirect(url_for("admin.dashboard"))
     plan.product_limit = new_product_limit
@@ -401,7 +417,7 @@ def update_plan(plan_id):
 
 
 def _valid_email(email):
-    return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email))
+    return len(email) <= 255 and bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email))
 
 
 @bp.get("/auditoria")

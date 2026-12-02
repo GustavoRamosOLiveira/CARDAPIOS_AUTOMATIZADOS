@@ -20,8 +20,8 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.schema import CreateIndex
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.schema import CreateIndex, CreateTable
 
 from app import create_app
 from app.extensions import db
@@ -34,6 +34,8 @@ from app.models import (
     MIN_PASSWORD_LENGTH,
     AuditLog,
     Category,
+    DeliveryRate,
+    LoginRateLimit,
     Payment,
     Plan,
     Product,
@@ -251,12 +253,60 @@ class PlatformTestCase(unittest.TestCase):
     def test_seed_has_exact_plans_and_courtesy_partner(self):
         self.assertEqual(
             [(plan.slug, plan.price_cents) for plan in Plan.query.order_by(Plan.price_cents).all()],
-            [("basic", 1990), ("professional", 3900), ("premium", 4900)],
+            [("basic", 2000), ("professional", 3000), ("premium", 5000)],
         )
         self.assertTrue(self.restaurant.courtesy)
         self.assertEqual(self.restaurant.access_override, "free")
         self.assertEqual(self.restaurant.plan.slug, "premium")
         self.assertTrue(can_access_menu(self.restaurant))
+
+    def test_login_rate_limit_hashes_client_ip_and_blocks_repeated_failures(self):
+        remote_addr = "192.0.2.10"
+        client = self.app.test_client()
+        for attempt in range(10):
+            response = client.post(
+                "/entrar",
+                data={"email": "manager@example.test", "password": "wrong"},
+                environ_base={"REMOTE_ADDR": remote_addr},
+            )
+            self.assertEqual(response.status_code, 429 if attempt == 9 else 200)
+
+        bucket = LoginRateLimit.query.one()
+        self.assertEqual(len(bucket.ip_hash), 64)
+        self.assertNotEqual(bucket.ip_hash, remote_addr)
+        blocked = client.post(
+            "/entrar",
+            data={"email": "manager@example.test", "password": "Correct-Horse-Battery-2"},
+            environ_base={"REMOTE_ADDR": remote_addr},
+        )
+        self.assertEqual(blocked.status_code, 429)
+
+        other_client = self.app.test_client()
+        allowed = other_client.post(
+            "/entrar",
+            data={"email": "manager@example.test", "password": "Correct-Horse-Battery-2"},
+            environ_base={"REMOTE_ADDR": "192.0.2.11"},
+        )
+        self.assertEqual(allowed.status_code, 302)
+
+    def test_health_endpoint_reports_database_status_without_details(self):
+        response = self.client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"status": "ok", "database": "ok"})
+        self.assertIn("X-Request-ID", response.headers)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+        with patch(
+            "app.menu.db.session.execute",
+            side_effect=OperationalError("SELECT 1", {}, Exception("sensitive connection detail")),
+        ):
+            unhealthy = self.client.get("/health")
+        self.assertEqual(unhealthy.status_code, 503)
+        self.assertEqual(
+            unhealthy.get_json(),
+            {"status": "unhealthy", "database": "unavailable"},
+        )
+        self.assertNotIn(b"sensitive connection detail", unhealthy.data)
 
     def test_sandbox_credentials_require_explicit_sandbox_pair(self):
         config = {
@@ -347,8 +397,17 @@ class PlatformTestCase(unittest.TestCase):
             self.assertIn("CREATE UNIQUE INDEX", ddl)
             self.assertIn("WHERE status IN ('pending', 'authorized', 'paused')", ddl)
 
+    def test_tenant_composite_constraints_compile_for_sqlite_and_postgresql(self):
+        for dialect in (sqlite.dialect(), postgresql.dialect()):
+            product_ddl = str(CreateTable(Product.__table__).compile(dialect=dialect))
+            payment_ddl = str(CreateTable(Payment.__table__).compile(dialect=dialect))
+            self.assertIn("fk_product_category_tenant", product_ddl)
+            self.assertIn("FOREIGN KEY(category_id, restaurant_id)", product_ddl)
+            self.assertIn("fk_payment_subscription_tenant", payment_ddl)
+            self.assertIn("FOREIGN KEY(subscription_id, restaurant_id)", payment_ddl)
+
     def test_official_prices_are_fixed_in_code_and_displayed_consistently(self):
-        official_prices = {"basic": 1990, "professional": 3900, "premium": 4900}
+        official_prices = {"basic": 2000, "professional": 3000, "premium": 5000}
         for slug, price_cents in official_prices.items():
             plan = Plan.query.filter_by(slug=slug).one()
             plan.price_cents = 1
@@ -357,20 +416,20 @@ class PlatformTestCase(unittest.TestCase):
 
         home_page = self.client.get("/")
         self.assertEqual(home_page.status_code, 200)
-        for price in ("R$ 19,90", "R$ 39,00", "R$ 49,00"):
+        for price in ("R$ 20,00", "R$ 30,00", "R$ 50,00"):
             self.assertIn(price.encode(), home_page.data)
 
         self.login("manager@example.test", "Correct-Horse-Battery-2")
         billing_page = self.client.get("/cobranca/")
         self.assertEqual(billing_page.status_code, 200)
-        for price in ("R$ 19,90", "R$ 39,00", "R$ 49,00"):
+        for price in ("R$ 20,00", "R$ 30,00", "R$ 50,00"):
             self.assertIn(price.encode(), billing_page.data)
 
         self.client.post("/sair")
         self.login("admin@example.test", "Correct-Horse-Battery-1")
         admin_page = self.client.get("/admin/")
         self.assertEqual(admin_page.status_code, 200)
-        for price in ("R$ 19,90", "R$ 39,00", "R$ 49,00"):
+        for price in ("R$ 20,00", "R$ 30,00", "R$ 50,00"):
             self.assertIn(price.encode(), admin_page.data)
         self.assertNotIn(b'name="price"', admin_page.data)
 
@@ -456,13 +515,13 @@ class PlatformTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 303)
         payload = create_preapproval.call_args.kwargs["json"]
-        self.assertEqual(payload["auto_recurring"]["transaction_amount"], 49.0)
+        self.assertEqual(payload["auto_recurring"]["transaction_amount"], 50.0)
         self.assertEqual(
             create_preapproval.call_args.kwargs["headers"]["Authorization"],
             "Bearer APP_USR-test-token",
         )
         subscription = Subscription.query.filter_by(provider_id="preapproval-official-price").one()
-        self.assertEqual(subscription.amount_cents, 4900)
+        self.assertEqual(subscription.amount_cents, 5000)
 
     def test_invalid_provider_checkout_url_is_not_saved_or_redirected(self):
         self.login("manager@example.test", "Correct-Horse-Battery-2")
@@ -714,7 +773,7 @@ class PlatformTestCase(unittest.TestCase):
         db.session.refresh(basic)
         db.session.refresh(subscription)
         db.session.refresh(payment)
-        self.assertEqual(basic.price_cents, 1990)
+        self.assertEqual(basic.price_cents, 2000)
         self.assertEqual(subscription.amount_cents, 1777)
         self.assertEqual(subscription.status, "authorized")
         self.assertEqual(payment.amount_cents, 1777)
@@ -948,6 +1007,268 @@ class PlatformTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["total_cents"], 5180)
 
+    def test_basic_plan_delivery_fee_is_pending_and_pickup_is_unavailable(self):
+        self.restaurant.plan_id = self.basic.id
+        db.session.commit()
+        quote_url = f"/api/restaurantes/{self.restaurant.slug}/cotacao"
+        delivery_quote = self.client.post(quote_url, json={
+            "fulfillment": "delivery",
+            "items": [{"product_id": self.product.id, "quantity": 1}],
+        })
+        self.assertEqual(delivery_quote.status_code, 200)
+        self.assertIsNone(delivery_quote.get_json()["total_cents"])
+        self.assertEqual(delivery_quote.get_json()["partial_total_cents"], 2590)
+        self.assertTrue(delivery_quote.get_json()["delivery_fee_pending"])
+
+        pickup_quote = self.client.post(quote_url, json={
+            "fulfillment": "pickup",
+            "items": [{"product_id": self.product.id, "quantity": 1}],
+        })
+        self.assertEqual(pickup_quote.status_code, 403)
+
+        order = self.client.post(
+            f"/api/restaurantes/{self.restaurant.slug}/pedidos",
+            json={
+                "idempotency_key": "2968f602-342c-41e4-90ea-4246cdb5a812",
+                "customer_name": "Cliente",
+                "customer_phone": "11987654321",
+                "fulfillment": "delivery",
+                "address": "Rua Um, 10",
+                "payment_method": "Pix",
+                "items": [{"product_id": self.product.id, "quantity": 1}],
+            },
+        )
+        self.assertEqual(order.status_code, 200)
+        self.assertTrue(order.get_json()["delivery_fee_pending"])
+        self.assertEqual(Order.query.one().delivery_fee_status, "pending")
+
+    def test_order_quote_and_creation_reject_total_above_integer_limit(self):
+        self.product.price_cents = 2_147_483_647
+        self.restaurant.delivery_fee_cents = 1
+        db.session.commit()
+        quote = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
+            "fulfillment": "delivery",
+            "items": [{"product_id": self.product.id, "quantity": 1}],
+        })
+        self.assertEqual(quote.status_code, 400)
+        self.assertIn("limite permitido", quote.get_json()["error"])
+
+        order = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/pedidos", json={
+            "idempotency_key": "1968f602-342c-41e4-90ea-4246cdb5a812",
+            "customer_name": "Cliente",
+            "customer_phone": "11987654321",
+            "fulfillment": "delivery",
+            "address": "Rua Um, 10",
+            "payment_method": "Pix",
+            "items": [{"product_id": self.product.id, "quantity": 1}],
+        })
+        self.assertEqual(order.status_code, 400)
+        self.assertEqual(Order.query.count(), 0)
+
+    def test_delivery_fee_confirmation_rejects_total_above_integer_limit(self):
+        order = Order(
+            restaurant_id=self.restaurant.id,
+            customer_name="Cliente",
+            customer_phone="11987654321",
+            fulfillment="delivery",
+            address="Rua Um, 10",
+            payment_method="Pix",
+            items_json="[]",
+            subtotal_cents=2_147_483_647,
+            total_cents=2_147_483_647,
+            delivery_fee_status="pending",
+        )
+        db.session.add(order)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+
+        response = self.client.post(
+            f"/painel/pedidos/{order.id}/taxa", data={"delivery_fee": "0.01"},
+        )
+        self.assertEqual(response.status_code, 302)
+        db.session.refresh(order)
+        self.assertEqual(order.delivery_fee_status, "pending")
+        self.assertEqual(order.delivery_fee_cents, 0)
+        self.assertEqual(order.total_cents, 2_147_483_647)
+
+    def test_database_text_limits_are_validated_before_writes(self):
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+        initial_restaurant_count = Restaurant.query.count()
+        create_too_long_name = self.client.post("/admin/restaurantes", data={
+            "name": "R" * 121,
+            "slug": "name-too-long",
+            "email": "new-restaurant@example.test",
+            "password": "Another-Strong-Password-3",
+            "plan": "basic",
+        })
+        self.assertEqual(create_too_long_name.status_code, 302)
+        self.assertEqual(Restaurant.query.count(), initial_restaurant_count)
+
+        long_email = f'{"a" * 243}@example.test'
+        self.assertEqual(len(long_email), 256)
+        create_too_long_email = self.client.post("/admin/restaurantes", data={
+            "name": "Restaurante válido",
+            "slug": "email-too-long",
+            "email": long_email,
+            "password": "Another-Strong-Password-3",
+            "plan": "basic",
+        })
+        self.assertEqual(create_too_long_email.status_code, 302)
+        self.assertEqual(Restaurant.query.count(), initial_restaurant_count)
+
+        update_too_long_name = self.client.post(
+            f"/admin/restaurantes/{self.restaurant.id}",
+            data={"name": "R" * 121, "slug": "name-too-long", "plan": "premium"},
+        )
+        self.assertEqual(update_too_long_name.status_code, 400)
+        db.session.refresh(self.restaurant)
+        self.assertEqual(self.restaurant.name, "Restaurante de Demonstração")
+
+    def test_profile_and_addon_lengths_are_validated(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        profile = self.client.post("/painel/perfil", data={
+            "name": "R" * 121,
+            "phone": "5511999999999",
+        })
+        self.assertEqual(profile.status_code, 302)
+        db.session.refresh(self.restaurant)
+        self.assertEqual(self.restaurant.name, "Restaurante de Demonstração")
+
+        profile = self.client.post("/painel/perfil", data={
+            "name": "Restaurante válido",
+            "phone": "1" * 31,
+        })
+        self.assertEqual(profile.status_code, 302)
+        db.session.refresh(self.restaurant)
+        self.assertEqual(self.restaurant.phone, "5511999999999")
+
+        addon = self.client.post(
+            f"/painel/produtos/{self.product.id}/adicionais",
+            data={"name": "A" * 81, "price": "1.00"},
+        )
+        self.assertEqual(addon.status_code, 400)
+        self.assertEqual(self.product.addons, [])
+
+    def test_delivery_rate_integrity_races_return_cleanly(self):
+        self.restaurant.plan_id = Plan.query.filter_by(slug="professional").one().id
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+
+        with patch(
+            "app.restaurant.db.session.flush",
+            side_effect=IntegrityError("INSERT", {}, Exception("unique")),
+        ):
+            response = self.client.post("/painel/entregas/taxas", data={
+                "city": "Campinas", "state": "SP", "fee": "5.00",
+            })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(DeliveryRate.query.count(), 0)
+
+        rate = DeliveryRate(
+            restaurant_id=self.restaurant.id,
+            city="Campinas",
+            city_key="campinas",
+            state="SP",
+            fee_cents=500,
+        )
+        db.session.add(rate)
+        db.session.commit()
+        with patch(
+            "app.restaurant.db.session.commit",
+            side_effect=IntegrityError("UPDATE", {}, Exception("unique")),
+        ):
+            response = self.client.post(
+                f"/painel/entregas/taxas/{rate.id}",
+                data={"city": "São Paulo", "state": "SP", "fee": "7.00"},
+            )
+        self.assertEqual(response.status_code, 302)
+        db.session.refresh(rate)
+        self.assertEqual(rate.city, "Campinas")
+        self.assertEqual(rate.fee_cents, 500)
+
+    def test_delivery_rate_is_city_normalized_and_calculated_server_side(self):
+        self.restaurant.plan_id = Plan.query.filter_by(slug="professional").one().id
+        db.session.add(DeliveryRate(
+            restaurant_id=self.restaurant.id, city="São Paulo", city_key="sao paulo",
+            state="SP", fee_cents=850,
+        ))
+        db.session.commit()
+
+        quote = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
+            "fulfillment": "delivery",
+            "delivery_city": "  SAO   PAULO ",
+            "delivery_state": "sp",
+            "items": [{"product_id": self.product.id, "quantity": 2, "unit_price": 1}],
+        })
+        self.assertEqual(quote.status_code, 200)
+        self.assertEqual(quote.get_json()["delivery_fee_cents"], 850)
+        self.assertEqual(quote.get_json()["total_cents"], 6030)
+        self.assertFalse(quote.get_json()["delivery_fee_pending"])
+
+        unmatched = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
+            "fulfillment": "delivery",
+            "delivery_city": "Campinas",
+            "delivery_state": "SP",
+            "items": [{"product_id": self.product.id, "quantity": 1}],
+        })
+        self.assertEqual(unmatched.status_code, 200)
+        self.assertIsNone(unmatched.get_json()["total_cents"])
+        self.assertEqual(unmatched.get_json()["partial_total_cents"], 2590)
+        self.assertTrue(unmatched.get_json()["delivery_fee_pending"])
+
+    def test_unknown_city_delivery_order_stays_pending_until_fee_confirmation(self):
+        db.session.add(DeliveryRate(
+            restaurant_id=self.restaurant.id, city="São Paulo", city_key="sao paulo",
+            state="SP", fee_cents=850,
+        ))
+        db.session.commit()
+        payload = {
+            "idempotency_key": "45cf1488-f4c3-4f92-9b96-bfd64e6bd77c",
+            "customer_name": "Cliente",
+            "customer_phone": "11987654321",
+            "fulfillment": "delivery",
+            "address": "Rua Um, 10",
+            "delivery_city": "Campinas",
+            "delivery_state": "SP",
+            "payment_method": "Pix",
+            "items": [{"product_id": self.product.id, "quantity": 1}],
+        }
+        response = self.client.post(
+            f"/api/restaurantes/{self.restaurant.slug}/pedidos", json=payload,
+        )
+        self.assertEqual(response.status_code, 200)
+        result = response.get_json()
+        self.assertIsNone(result["total_cents"])
+        self.assertEqual(result["partial_total_cents"], 2590)
+        self.assertTrue(result["delivery_fee_pending"])
+        message = parse_qs(urlparse(result["whatsapp_url"]).query)["text"][0]
+        self.assertIn("Taxa de entrega a confirmar", message)
+        self.assertIn("Total parcial (sem taxa de entrega)", message)
+        self.assertNotIn("\nTotal: R$ 25,90", message)
+
+        order = Order.query.one()
+        self.assertEqual(order.delivery_fee_status, "pending")
+        self.assertEqual(order.total_cents, 2590)
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        blocked = self.client.post(
+            f"/painel/pedidos/{order.id}/status",
+            data={"status": "Concluído"},
+        )
+        self.assertEqual(blocked.status_code, 409)
+
+        confirmed = self.client.post(
+            f"/painel/pedidos/{order.id}/taxa", data={"delivery_fee": "10.00"},
+        )
+        self.assertEqual(confirmed.status_code, 302)
+        db.session.refresh(order)
+        self.assertEqual(order.delivery_fee_status, "confirmed")
+        self.assertEqual(order.delivery_fee_cents, 1000)
+        self.assertEqual(order.total_cents, 3590)
+        self.assertTrue(AuditLog.query.filter_by(
+            restaurant_id=self.restaurant.id,
+            action="order.delivery_fee.confirmed",
+        ).first())
+
     def test_order_rejects_products_from_another_restaurant(self):
         other = Restaurant(name="Outro", slug="outro", plan_id=self.basic.id, access_override="free")
         db.session.add(other)
@@ -965,6 +1286,134 @@ class PlatformTestCase(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 400)
         self.assertEqual(len(self.restaurant.orders), 0)
+
+    def test_order_idempotency_key_cannot_expose_another_restaurants_order(self):
+        idempotency_key = "38b59629-15a4-4a56-8b2f-fab86d08cacc"
+        other = Restaurant(
+            name="Outro", slug="idempotency-other", plan_id=self.basic.id,
+            access_override="free",
+        )
+        db.session.add(other)
+        db.session.add(Order(
+            restaurant_id=self.restaurant.id,
+            customer_name="Cliente confidencial",
+            customer_phone="11987654321",
+            fulfillment="pickup",
+            payment_method="Pix",
+            items_json="[]",
+            subtotal_cents=0,
+            total_cents=0,
+            idempotency_key=idempotency_key,
+        ))
+        db.session.commit()
+
+        response = self.client.post(
+            f"/api/restaurantes/{other.slug}/pedidos",
+            json={"idempotency_key": idempotency_key},
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn(b"Cliente confidencial", response.data)
+
+    def test_database_rejects_product_and_payment_links_across_restaurants(self):
+        other = Restaurant(
+            name="Outro", slug="tenant-other", plan_id=self.basic.id,
+            access_override="free",
+        )
+        db.session.add(other)
+        db.session.flush()
+        foreign_category = Category(restaurant_id=other.id, name="Outra categoria")
+        db.session.add(foreign_category)
+        db.session.flush()
+        db.session.add(Product(
+            restaurant_id=self.restaurant.id, category_id=foreign_category.id,
+            name="Produto incompatível", price_cents=1000,
+        ))
+        with self.assertRaises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+
+        other = Restaurant(
+            name="Outro", slug="tenant-payment-other", plan_id=self.basic.id,
+            access_override="free",
+        )
+        db.session.add(other)
+        db.session.flush()
+        subscription = Subscription(
+            restaurant_id=other.id, plan_id=self.basic.id, amount_cents=2000,
+            status="authorized", external_reference="tenant-mismatch-subscription",
+        )
+        db.session.add(subscription)
+        db.session.flush()
+        db.session.add(Payment(
+            provider_id="tenant-mismatch-payment", restaurant_id=self.restaurant.id,
+            subscription_id=subscription.id, amount_cents=2000, status="approved",
+        ))
+        with self.assertRaises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+
+    def test_archiving_products_and_categories_preserves_records(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post(
+            f"/painel/produtos/{self.product.id}/excluir",
+        )
+        self.assertEqual(response.status_code, 302)
+        db.session.refresh(self.product)
+        self.assertFalse(self.product.is_active)
+        self.assertEqual(Product.query.filter_by(id=self.product.id).count(), 1)
+
+        response = self.client.post(
+            f"/painel/categorias/{self.category.id}/excluir",
+        )
+        self.assertEqual(response.status_code, 302)
+        db.session.refresh(self.category)
+        self.assertFalse(self.category.is_active)
+        self.assertEqual(Category.query.filter_by(id=self.category.id).count(), 1)
+
+        public_menu = self.client.get(f"/{self.restaurant.slug}")
+        self.assertEqual(public_menu.status_code, 200)
+        self.assertNotIn(self.product.name.encode(), public_menu.data)
+        restored = self.client.post(
+            f"/painel/categorias/{self.category.id}/restaurar",
+        )
+        self.assertEqual(restored.status_code, 302)
+        db.session.refresh(self.category)
+        self.assertTrue(self.category.is_active)
+
+    def test_dashboard_and_reports_paginate_large_local_datasets(self):
+        for number in range(30):
+            db.session.add(Product(
+                restaurant_id=self.restaurant.id, category_id=self.category.id,
+                name=f"Produto {number:02d}", price_cents=1000,
+            ))
+            db.session.add(Order(
+                restaurant_id=self.restaurant.id,
+                customer_name=f"Cliente {number:02d}",
+                customer_phone="11987654321",
+                fulfillment="pickup",
+                payment_method="Pix",
+                items_json="[]",
+                subtotal_cents=1200,
+                total_cents=1200,
+                status="Concluído",
+            ))
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+
+        dashboard = self.client.get("/painel/")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(b"products_page=2", dashboard.data)
+        self.assertIn(b"completed_page=2", dashboard.data)
+        second_product_page = self.client.get("/painel/?products_page=2")
+        self.assertIn(b"Produto 29", second_product_page.data)
+        second_history_page = self.client.get("/painel/?completed_page=2")
+        self.assertIn(b"Cliente 00", second_history_page.data)
+
+        reports = self.client.get("/painel/relatorios")
+        self.assertEqual(reports.status_code, 200)
+        self.assertIn(b"Pedidos registrados", reports.data)
+        self.assertIn(b"page=2", reports.data)
+        self.assertIn(b"R$ 360,00", reports.data)
 
     def test_basic_plan_cannot_exceed_category_limit(self):
         self.restaurant.plan_id = self.basic.id
@@ -1432,11 +1881,32 @@ class PlatformTestCase(unittest.TestCase):
 
     def test_vercel_public_assets_match_flask_static_files(self):
         project_root = Path(__file__).resolve().parents[1]
-        for filename in ("style.css", "app-theme.js"):
+        for filename in ("style.css", "app-theme.js", "menu.js"):
             with self.subTest(asset=filename):
                 app_asset = (project_root / "app" / "static" / filename).read_bytes()
                 public_asset = (project_root / "public" / "static" / filename).read_bytes()
                 self.assertEqual(public_asset, app_asset)
+
+    def test_menu_script_shows_partial_total_when_delivery_fee_is_pending(self):
+        project_root = Path(__file__).resolve().parents[1]
+        menu_script = (
+            project_root / "app" / "static" / "menu.js"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn(
+            "const total = result.delivery_fee_pending\n"
+            "        ? `Parcial ${formatMoney(result.partial_total_cents)} · taxa a confirmar`\n"
+            "        : formatMoney(result.total_cents);",
+            menu_script,
+        )
+        self.assertIn(
+            'document.getElementById("checkout-total-label").textContent = result.delivery_fee_pending',
+            menu_script,
+        )
+        self.assertIn(
+            "Pedido #${result.order_id} registrado com taxa de entrega pendente.",
+            menu_script,
+        )
 
     def test_restaurant_dashboard_link_uses_configured_app_base_url(self):
         self.app.config["APP_BASE_URL"] = "https://cardapios.example.test"
@@ -2202,6 +2672,14 @@ class PlatformTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payment = Payment.query.filter_by(provider_id="payment-webhook-id").one()
         self.assertEqual(payment.currency, "USD")
+        self.assertEqual(payment.status, "currency_mismatch:approved")
+        self.assertFalse(can_access_menu(self.restaurant))
+
+    def test_payment_webhook_rejects_overlong_currency_without_database_error(self):
+        response = self.post_mocked_payment_webhook("TOO-LONG!")
+        self.assertEqual(response.status_code, 200)
+        payment = Payment.query.filter_by(provider_id="payment-webhook-id").one()
+        self.assertEqual(payment.currency, "")
         self.assertEqual(payment.status, "currency_mismatch:approved")
         self.assertFalse(can_access_menu(self.restaurant))
 

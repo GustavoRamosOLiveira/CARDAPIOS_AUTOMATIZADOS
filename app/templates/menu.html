@@ -46,12 +46,16 @@
   <h2>Seu pedido</h2><div id="cart-items"></div>
   <p id="cart-empty" class="muted">Seu carrinho está vazio.</p>
   <button id="refresh-quote" class="button secondary small" type="button">Atualizar total no servidor</button>
-  <p class="cart-total-line">Total: <strong id="checkout-total">R$ 0,00</strong></p>
+  <p class="cart-total-line"><span id="checkout-total-label">Total</span>: <strong id="checkout-total">R$ 0,00</strong></p>
   <form id="checkout-form" class="stack">
     <label>Seu nome<input name="customer_name" maxlength="120" required></label>
     <label>Telefone com DDD<input name="customer_phone" type="tel" required></label>
     <label>Receber pedido<select name="fulfillment" id="fulfillment"><option value="delivery">Entrega</option>{% if has_feature(restaurant, 'pickup') %}<option value="pickup">Retirada</option>{% endif %}</select></label>
     <label id="address-field">Endereço de entrega<input name="address" maxlength="250"></label>
+    <div id="delivery-location-field" class="form-grid">
+      <label>Cidade<input name="delivery_city" maxlength="100" autocomplete="address-level2"></label>
+      <label>UF<input name="delivery_state" maxlength="2" pattern="[A-Za-z]{2}" autocomplete="address-level1" placeholder="SP"></label>
+    </div>
     <label>Forma de pagamento<select name="payment_method" required><option value="Pix">Pix</option><option value="Dinheiro">Dinheiro</option><option value="Cartão de crédito">Cartão de crédito</option><option value="Cartão de débito">Cartão de débito</option></select></label>
     {% if has_feature(restaurant, 'coupons') %}<label>Cupom de desconto<input name="coupon_code" maxlength="40"></label>{% endif %}
     <label>Observações do pedido<input name="notes" maxlength="500"></label>
@@ -66,7 +70,6 @@
 <script>
 window.menuConfig = {
   restaurantSlug: {{ restaurant.slug|tojson }},
-  deliveryFee: {{ restaurant.delivery_fee_cents if has_feature(restaurant, 'delivery') else 0 }},
   products: {{ products|map(attribute='id')|list|tojson }},
   csrfToken: {{ csrf_token()|tojson }}
 };

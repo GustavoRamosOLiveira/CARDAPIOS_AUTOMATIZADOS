@@ -1,5 +1,5 @@
 PLAN_PRICES_CENTS = {
-    "basic": 1990,
-    "professional": 3900,
-    "premium": 4900,
+    "basic": 2000,
+    "professional": 3000,
+    "premium": 5000,
 }

@@ -14,8 +14,10 @@ depends_on = None
 
 
 def upgrade():
-    with op.batch_alter_table("restaurant") as batch_op:
-        batch_op.add_column(sa.Column("subscription_due_date", sa.Date(), nullable=True))
+    op.add_column(
+        "restaurant",
+        sa.Column("subscription_due_date", sa.Date(), nullable=True),
+    )
 
 
 def downgrade():
@@ -27,5 +29,4 @@ def downgrade():
             "Não é possível remover as datas de vencimento já registradas. "
             "Limpe essas datas manualmente antes de reverter a migration."
         )
-    with op.batch_alter_table("restaurant") as batch_op:
-        batch_op.drop_column("subscription_due_date")
+    op.drop_column("restaurant", "subscription_due_date")
