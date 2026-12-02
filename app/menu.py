@@ -27,6 +27,11 @@ def home():
     return render_template("home.html", plans=plans)
 
 
+@bp.get("/como-funciona")
+def presentation():
+    return render_template("presentation.html")
+
+
 @bp.get("/<slug>")
 def public_menu(slug):
     restaurant = Restaurant.query.filter_by(slug=slug).first_or_404()

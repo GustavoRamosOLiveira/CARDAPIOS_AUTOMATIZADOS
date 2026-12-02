@@ -1388,6 +1388,69 @@ class PlatformTestCase(unittest.TestCase):
         self.login("admin@example.test", "Correct-Horse-Battery-1")
         self.assertEqual(self.client.get("/admin/").status_code, 200)
 
+    def test_public_menu_is_accessible_without_authentication(self):
+        response = self.client.get("/restaurante-demo")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Hamb\xc3\xbarguer", response.data)
+
+    def test_presentation_page_describes_platform_and_has_video_placeholders(self):
+        response = self.client.get("/como-funciona")
+
+        self.assertEqual(response.status_code, 200)
+        for heading in (
+            "Conhecendo a plataforma",
+            "Cadastro e acesso",
+            "Gerenciamento do cardápio",
+            "Experiência dos clientes",
+            "Gerenciamento do estabelecimento",
+            "Benefícios no dia a dia",
+        ):
+            self.assertIn(heading.encode("utf-8"), response.data)
+        self.assertEqual(response.data.count("Vídeo 16:9".encode("utf-8")), 5)
+        self.assertIn(b"Capturas de tela", response.data)
+        self.assertIn(b'href="/como-funciona"', self.client.get("/").data)
+
+    def test_theme_toggle_is_available_before_and_after_login_and_persisted_by_script(self):
+        login_page = self.client.get("/entrar")
+        self.assertIn(b'data-theme-toggle', login_page.data)
+        self.assertIn(b"cardapios-app-theme", login_page.data)
+
+        theme_script = self.client.get("/static/app-theme.js")
+        self.assertEqual(theme_script.status_code, 200)
+        self.assertIn(b'localStorage.setItem("cardapios-app-theme", theme)', theme_script.data)
+        theme_script.close()
+
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        restaurant_page = self.client.get("/painel/")
+        self.assertIn(b'data-theme-toggle', restaurant_page.data)
+        self.client.post("/sair")
+
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+        admin_page = self.client.get("/admin/")
+        self.assertIn(b'data-theme-toggle', admin_page.data)
+
+    def test_vercel_public_assets_match_flask_static_files(self):
+        project_root = Path(__file__).resolve().parents[1]
+        for filename in ("style.css", "app-theme.js"):
+            with self.subTest(asset=filename):
+                app_asset = (project_root / "app" / "static" / filename).read_bytes()
+                public_asset = (project_root / "public" / "static" / filename).read_bytes()
+                self.assertEqual(public_asset, app_asset)
+
+    def test_restaurant_dashboard_link_uses_configured_app_base_url(self):
+        self.app.config["APP_BASE_URL"] = "https://cardapios.example.test"
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+
+        response = self.client.get("/painel/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            b"https://cardapios.example.test/restaurante-demo",
+            response.data,
+        )
+        self.assertNotIn(b"http://localhost:5000/restaurante-demo", response.data)
+
     def test_public_menu_hides_login_navigation(self):
         response = self.client.get("/restaurante-demo")
 

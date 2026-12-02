@@ -1,6 +1,6 @@
 # Preparar o CARDAPIOS_AUTOMATIZADOS para a Vercel
 
-Este repositório está preparado para uma implantação Flask na Vercel, mas **não foi publicado nem implantado**. A implantação ainda depende de configurar os serviços e variáveis descritos abaixo. O banco SQLite continua sendo o padrão de desenvolvimento local; a Vercel exige PostgreSQL e não executa migrações automaticamente.
+Este repositório contém a configuração para implantação Flask na Vercel. O estado de um deployment específico deve ser confirmado no projeto da Vercel; não pode ser inferido apenas pelo conteúdo do repositório. O banco SQLite continua sendo o padrão de desenvolvimento local; a Vercel exige PostgreSQL e não executa migrações automaticamente.
 
 ## Estrutura e runtime
 
@@ -60,6 +60,19 @@ vercel env run --environment production -- .\.venv\Scripts\python.exe -m flask -
 `seed-data` inclui os planos iniciais e o restaurante de demonstração; `configure-demo-restaurant` concede acesso de cortesia a esse restaurante. Não apaga dados, mas só execute após confirmar que essa inicialização é desejada. `create-admin` falha se já houver administrador. Para um banco existente, inspecione seu conteúdo primeiro e execute somente os comandos necessários; não copie o SQLite local para Production.
 
 Para SQLite local, continue usando `.env` e os comandos já descritos no README. Não copie `instance/cardapios.db` para a Vercel: o filesystem do runtime não é um banco persistente.
+
+## Backup e migração lógica de dados existentes
+
+Uma migration Alembic atualiza o schema; ela não transfere os registros do SQLite local para o PostgreSQL. Antes de importar dados existentes:
+
+1. Faça um backup consistente do SQLite usando o mecanismo de backup da própria SQLite (não copie o arquivo enquanto a aplicação pode estar escrevendo) e confirme `PRAGMA integrity_check`.
+2. Crie um snapshot/backup restaurável do branch Neon de destino antes de qualquer escrita. Registre o branch e o identificador do snapshot; mantenha o backup fora do Git e de diretórios públicos.
+3. Compare a revisão Alembic, tabelas, colunas, índices, chaves estrangeiras, contagens e identificadores dos dois bancos. Verifique também e-mails e slugs únicos antes de importar.
+4. Transfira registros logicamente, em ordem compatível com as chaves estrangeiras, preservando IDs, hashes de senha e histórico. A operação deve ser transacional e idempotente; sincronize as sequências PostgreSQL após inserir IDs explícitos.
+5. Se houver conflito de chave, e-mail, slug ou relacionamento, interrompa a importação antes de escrever e resolva o mapeamento com aprovação explícita. Não sobrescreva registros de destino nem descarte histórico para contornar o conflito.
+6. Compare contagens e integridade referencial após a transferência e mantenha os backups até validar login, dados e rotas públicas. Não inclua arquivos de banco ou backups no repositório.
+
+Não execute `seed-data` como forma de importar dados: além dos planos iniciais, ele cria um restaurante de demonstração. Em um banco existente, inspecione primeiro os registros e execute somente operações necessárias e aprovadas. Nunca copie o arquivo SQLite por cima do PostgreSQL.
 
 ## Liberação manual após Pix
 
