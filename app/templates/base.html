@@ -10,7 +10,7 @@
 </head>
 <body class="{% block body_class %}{% endblock %}" data-preset="{% block body_preset %}{% endblock %}" data-mode="{% block body_mode %}{% endblock %}" style="{% block body_style %}{% endblock %}">
   <header class="topbar">
-    <a class="brand" href="{{ url_for('auth.login') }}">Cardápios</a>
+    <a class="brand" href="{{ url_for('menu.home') if request.endpoint == 'menu.public_menu' else url_for('auth.login') }}">Cardápios</a>
     <nav>
       {% if current_user.is_authenticated %}
         {% if current_user.is_superadmin %}
@@ -26,7 +26,9 @@
           <button class="link-button" type="submit">Sair</button>
         </form>
       {% else %}
-        <a href="{{ url_for('auth.login') }}">Entrar</a>
+        {% if request.endpoint != 'menu.public_menu' %}
+          <a href="{{ url_for('auth.login') }}">Entrar</a>
+        {% endif %}
       {% endif %}
     </nav>
   </header>

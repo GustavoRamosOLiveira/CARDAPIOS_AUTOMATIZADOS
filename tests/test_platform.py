@@ -1371,6 +1371,10 @@ class PlatformTestCase(unittest.TestCase):
         self.assertEqual(Product.query.filter_by(restaurant_id=self.restaurant.id).count(), 1)
 
     def test_restaurant_manager_cannot_open_admin_panel(self):
+        response = self.client.get("/admin/")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/entrar", response.location)
+
         self.login("manager@example.test", "Correct-Horse-Battery-2")
         self.assertEqual(self.client.get("/admin/").status_code, 403)
 
@@ -1383,6 +1387,31 @@ class PlatformTestCase(unittest.TestCase):
         self.client.post("/sair")
         self.login("admin@example.test", "Correct-Horse-Battery-1")
         self.assertEqual(self.client.get("/admin/").status_code, 200)
+
+    def test_public_menu_hides_login_navigation(self):
+        response = self.client.get("/restaurante-demo")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(b'>Entrar</a>', response.data)
+        self.assertNotIn(b'href="/entrar"', response.data)
+        self.assertIn(b'href="/">Card\xc3\xa1pios</a>', response.data)
+
+    def test_login_route_and_autocomplete_attributes_remain_available(self):
+        response = self.client.get("/entrar")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'name="email" autocomplete="username"', response.data)
+        self.assertIn(b'name="password" autocomplete="current-password"', response.data)
+        self.assertIn(b'href="/entrar">Entrar</a>', self.client.get("/").data)
+
+        restaurant_login = self.login("manager@example.test", "Correct-Horse-Battery-2")
+        self.assertEqual(restaurant_login.status_code, 302)
+        self.assertIn("/painel/", restaurant_login.location)
+        self.client.post("/sair")
+
+        admin_login = self.login("admin@example.test", "Correct-Horse-Battery-1")
+        self.assertEqual(admin_login.status_code, 302)
+        self.assertIn("/admin/", admin_login.location)
 
     def test_six_themes_and_light_dark_mode_persist_to_public_menu(self):
         self.login("manager@example.test", "Correct-Horse-Battery-2")
