@@ -10,6 +10,7 @@ from flask_login import current_user
 from .extensions import db
 from .models import (
     MAX_PRODUCT_NAME_LENGTH,
+    AuditLog,
     Category,
     Coupon,
     DeliveryCity,
@@ -32,6 +33,7 @@ from .themes import COLOR_FIELDS, THEMES, build_theme, normalize_theme
 
 bp = Blueprint("restaurant", __name__)
 MAX_CENTS = 2_147_483_647
+PAGE_SIZE = 20
 ORDER_STATUSES = ("Aguardando confirmação", "Em preparação", "Pronto", "Saiu para entrega", "Concluído", "Cancelado")
 
 
@@ -44,6 +46,17 @@ def _cents(field):
         return cents if cents <= MAX_CENTS else None
     except (InvalidOperation, ValueError, TypeError):
         return None
+
+
+def _audit(action, target_type, target_id, details=None):
+    db.session.add(AuditLog(
+        actor_id=current_user.id,
+        restaurant_id=current_user.restaurant_id,
+        action=action,
+        target_type=target_type,
+        target_id=str(target_id),
+        details_json=json.dumps(details or {}, ensure_ascii=False),
+    ))
 
 
 def _validate_image_url(value):
@@ -107,7 +120,7 @@ def _annotate_menu_import_products(products):
 def _render_menu_import_review(products, error, status=400):
     products = _annotate_menu_import_products(products)
     categories = Category.query.filter_by(
-        restaurant_id=current_user.restaurant_id,
+        restaurant_id=current_user.restaurant_id, is_active=True,
     ).order_by(Category.name).all()
     category_count = len({
         normalize_menu_value(product["category_name"])
@@ -129,22 +142,43 @@ def _render_menu_import_review(products, error, status=400):
 def dashboard():
     restaurant = current_user.restaurant
     counts = {
-        "products": Product.query.filter_by(restaurant_id=restaurant.id).count(),
-        "categories": Category.query.filter_by(restaurant_id=restaurant.id).count(),
-        "orders": restaurant.orders,
+        "products": Product.query.filter_by(
+            restaurant_id=restaurant.id, is_active=True,
+        ).count(),
+        "categories": Category.query.filter_by(
+            restaurant_id=restaurant.id, is_active=True,
+        ).count(),
+        "orders": Order.query.filter_by(restaurant_id=restaurant.id).count(),
     }
     active_orders = Order.query.filter(
         Order.restaurant_id == restaurant.id,
         Order.status != "Concluído",
-    ).order_by(Order.created_at.desc()).limit(100).all()
+    ).order_by(Order.created_at.desc(), Order.id.desc()).paginate(
+        page=request.args.get("active_page", 1, type=int), per_page=PAGE_SIZE,
+        error_out=False,
+    )
     completed_orders = Order.query.filter_by(
         restaurant_id=restaurant.id, status="Concluído",
-    ).order_by(Order.created_at.desc()).all()
+    ).order_by(Order.created_at.desc(), Order.id.desc()).paginate(
+        page=request.args.get("completed_page", 1, type=int), per_page=PAGE_SIZE,
+        error_out=False,
+    )
+    products = Product.query.filter_by(restaurant_id=restaurant.id).order_by(
+        Product.is_active.desc(), Product.name,
+    ).paginate(
+        page=request.args.get("products_page", 1, type=int), per_page=PAGE_SIZE,
+        error_out=False,
+    )
     return render_template("restaurant.html", restaurant=restaurant, counts=counts,
                            active_orders=active_orders, completed_orders=completed_orders,
                            order_statuses=ORDER_STATUSES,
-                           categories=Category.query.filter_by(restaurant_id=restaurant.id).all(),
-                           products=Product.query.filter_by(restaurant_id=restaurant.id).all(),
+                           categories=Category.query.filter_by(
+                               restaurant_id=restaurant.id,
+                           ).order_by(Category.is_active.desc(), Category.name).all(),
+                           active_categories=Category.query.filter_by(
+                               restaurant_id=restaurant.id, is_active=True,
+                           ).order_by(Category.name).all(),
+                           products=products,
                            delivery_cities=(
                                DeliveryCity.query.filter_by(
                                    restaurant_id=restaurant.id,
@@ -178,8 +212,8 @@ def update_profile():
     restaurant = current_user.restaurant
     name = request.form.get("name", "").strip()
     phone = re.sub(r"\D", "", request.form.get("phone", ""))
-    if not name or len(phone) < 10:
-        flash("Informe o nome e um WhatsApp com DDD.", "error")
+    if not name or len(name) > 120 or len(phone) < 10 or len(phone) > 30:
+        flash("Informe um nome com até 120 caracteres e um WhatsApp válido com DDD.", "error")
         return redirect(url_for("restaurant.dashboard"))
     restaurant.name = name
     restaurant.phone = phone
@@ -328,14 +362,21 @@ def create_category():
     restaurant = current_user.restaurant
     name = request.form.get("name", "").strip()
     limit = restaurant.plan.category_limit
-    count = Category.query.filter_by(restaurant_id=restaurant.id).count()
+    count = Category.query.filter_by(restaurant_id=restaurant.id, is_active=True).count()
     if not name or len(name) > 80:
         abort(400)
     if limit is not None and count >= limit:
         abort(403, description="O limite de categorias do plano foi atingido.")
-    if Category.query.filter_by(restaurant_id=restaurant.id, name=name).first():
+    existing = Category.query.filter_by(restaurant_id=restaurant.id, name=name).first()
+    if existing and existing.is_active:
         flash("Já existe uma categoria com esse nome.", "error")
         return redirect(url_for("restaurant.dashboard"))
+    if existing:
+        existing.is_active = True
+        _audit("category.restored", "category", existing.id)
+        db.session.commit()
+        flash("Categoria restaurada.", "success")
+        return redirect(url_for("restaurant.dashboard") + "#categorias")
     db.session.add(Category(restaurant_id=restaurant.id, name=name))
     db.session.commit()
     flash("Categoria criada.", "success")
@@ -348,13 +389,35 @@ def delete_category(category_id):
     category = db.get_or_404(Category, category_id)
     if category.restaurant_id != current_user.restaurant_id:
         abort(404)
-    if category.products:
-        flash("Remova ou mova os produtos antes de excluir a categoria.", "error")
+    if Product.query.filter_by(category_id=category.id, is_active=True).first():
+        flash("Remova ou mova os produtos ativos antes de arquivar a categoria.", "error")
         return redirect(url_for("restaurant.dashboard"))
-    db.session.delete(category)
+    category.is_active = False
+    _audit("category.archived", "category", category.id)
     db.session.commit()
-    flash("Categoria excluída.", "success")
-    return redirect(url_for("restaurant.dashboard"))
+    flash("Categoria arquivada. O histórico dos produtos foi preservado.", "success")
+    return redirect(url_for("restaurant.dashboard") + "#categorias")
+
+
+@bp.post("/categorias/<int:category_id>/restaurar")
+@require_restaurant
+def restore_category(category_id):
+    category = Category.query.filter_by(
+        id=category_id, restaurant_id=current_user.restaurant_id,
+    ).first_or_404()
+    if category.is_active:
+        return redirect(url_for("restaurant.dashboard") + "#categorias")
+    limit = current_user.restaurant.plan.category_limit
+    active_count = Category.query.filter_by(
+        restaurant_id=current_user.restaurant_id, is_active=True,
+    ).count()
+    if limit is not None and active_count >= limit:
+        abort(403, description="O limite de categorias do plano foi atingido.")
+    category.is_active = True
+    _audit("category.restored", "category", category.id)
+    db.session.commit()
+    flash("Categoria restaurada.", "success")
+    return redirect(url_for("restaurant.dashboard") + "#categorias")
 
 
 @bp.post("/categorias/<int:category_id>")
@@ -366,6 +429,14 @@ def update_category(category_id):
     name = request.form.get("name", "").strip()
     if not name or len(name) > 80:
         abort(400)
+    duplicate = Category.query.filter(
+        Category.restaurant_id == current_user.restaurant_id,
+        Category.name == name,
+        Category.id != category.id,
+    ).first()
+    if duplicate:
+        flash("Já existe uma categoria com esse nome.", "error")
+        return redirect(url_for("restaurant.dashboard"))
     category.name = name
     db.session.commit()
     flash("Categoria atualizada.", "success")
@@ -377,10 +448,15 @@ def update_category(category_id):
 def create_product():
     restaurant = current_user.restaurant
     limit = restaurant.plan.product_limit
-    count = Product.query.filter_by(restaurant_id=restaurant.id).count()
+    count = Product.query.filter_by(
+        restaurant_id=restaurant.id, is_active=True,
+    ).count()
     category = db.session.get(Category, request.form.get("category_id", type=int))
     price = _cents("price")
-    if not category or category.restaurant_id != restaurant.id or price is None or price <= 0:
+    if (
+        not category or category.restaurant_id != restaurant.id
+        or not category.is_active or price is None or price <= 0
+    ):
         abort(400)
     if limit is not None and count >= limit:
         abort(403, description="O limite de produtos do plano foi atingido.")
@@ -404,7 +480,7 @@ def menu_import():
     return render_template(
         "menu_import.html",
         categories=Category.query.filter_by(
-            restaurant_id=current_user.restaurant_id,
+            restaurant_id=current_user.restaurant_id, is_active=True,
         ).order_by(Category.name).all(),
         files=[],
         products=None,
@@ -426,7 +502,7 @@ def preview_menu_import():
         return redirect(url_for("restaurant.menu_import"))
 
     categories = Category.query.filter_by(
-        restaurant_id=current_user.restaurant_id,
+        restaurant_id=current_user.restaurant_id, is_active=True,
     ).order_by(Category.name).all()
     try:
         products, filenames, warnings, category_count = extract_menu_products(
@@ -488,13 +564,18 @@ def confirm_menu_import():
             )
 
         restaurant = current_user.restaurant
-        categories = Category.query.filter_by(
+        all_categories = Category.query.filter_by(
             restaurant_id=current_user.restaurant_id,
         ).all()
         categories_by_name = {
             normalize_menu_value(category.name): category
-            for category in categories
+            for category in all_categories if category.is_active
         }
+        archived_categories_by_name = {
+            normalize_menu_value(category.name): category
+            for category in all_categories if not category.is_active
+        }
+        restored_categories = {}
         new_category_names = {}
         product_specs = []
         seen_product_keys = {
@@ -515,7 +596,12 @@ def confirm_menu_import():
             product_name = f"{name} ({variation})" if variation else name
             category_key = normalize_menu_value(category_name)
             if category_key not in categories_by_name:
-                new_category_names.setdefault(category_key, category_name)
+                archived_category = archived_categories_by_name.get(category_key)
+                if archived_category:
+                    categories_by_name[category_key] = archived_category
+                    restored_categories[category_key] = archived_category
+                else:
+                    new_category_names.setdefault(category_key, category_name)
             product_key = (
                 normalize_menu_value(product_name),
                 category_key,
@@ -543,9 +629,13 @@ def confirm_menu_import():
         )
 
     category_limit = restaurant.plan.category_limit
+    active_category_count = sum(
+        category.is_active for category in all_categories
+    )
     if (
         category_limit is not None
-        and len(categories) + len(new_category_names) > category_limit
+        and active_category_count + len(restored_categories)
+        + len(new_category_names) > category_limit
     ):
         return _render_menu_import_review(
             products,
@@ -554,7 +644,7 @@ def confirm_menu_import():
 
     product_limit = restaurant.plan.product_limit
     current_count = Product.query.filter_by(
-        restaurant_id=restaurant.id,
+        restaurant_id=restaurant.id, is_active=True,
     ).count()
     if product_limit is not None and current_count + len(product_specs) > product_limit:
         return _render_menu_import_review(
@@ -562,6 +652,9 @@ def confirm_menu_import():
             "O limite de produtos do seu plano seria excedido. Remova alguns itens ou altere o plano.",
         )
 
+    for category in restored_categories.values():
+        category.is_active = True
+        _audit("category.restored", "category", category.id)
     for category_key, category_name in new_category_names.items():
         category = Category(
             restaurant_id=restaurant.id,
@@ -596,9 +689,10 @@ def delete_product(product_id):
     product = db.get_or_404(Product, product_id)
     if product.restaurant_id != current_user.restaurant_id:
         abort(404)
-    db.session.delete(product)
+    product.is_active = False
+    _audit("product.archived", "product", product.id)
     db.session.commit()
-    flash("Produto excluído.", "success")
+    flash("Produto arquivado. Os pedidos anteriores preservam os dados registrados.", "success")
     return redirect(url_for("restaurant.dashboard"))
 
 
@@ -611,16 +705,28 @@ def update_product(product_id):
     category = db.session.get(Category, request.form.get("category_id", type=int))
     price = _cents("price")
     name = request.form.get("name", "").strip()
-    if not category or category.restaurant_id != current_user.restaurant_id or not name or price is None or price <= 0:
+    active = request.form.get("is_active") == "yes"
+    if (
+        not category or category.restaurant_id != current_user.restaurant_id
+        or not name or price is None or price <= 0
+        or (not category.is_active and (active or category.id != product.category_id))
+    ):
         abort(400)
     if len(name) > MAX_PRODUCT_NAME_LENGTH:
         abort(400)
+    if active and not product.is_active:
+        limit = current_user.restaurant.plan.product_limit
+        active_count = Product.query.filter_by(
+            restaurant_id=current_user.restaurant_id, is_active=True,
+        ).count()
+        if limit is not None and active_count >= limit:
+            abort(403, description="O limite de produtos do plano foi atingido.")
     product.name = name
     product.description = request.form.get("description", "").strip()[:500]
     product.price_cents = price
     product.category_id = category.id
     product.image_url = _validate_image_url(request.form.get("image_url", ""))
-    product.is_active = request.form.get("is_active") == "yes"
+    product.is_active = active
     if has_feature(current_user.restaurant, "featured_products"):
         product.is_featured = request.form.get("is_featured") == "yes"
     if has_feature(current_user.restaurant, "availability_schedule"):
@@ -799,13 +905,26 @@ def qr_code():
 @require_feature("basic_reports")
 def reports():
     restaurant = current_user.restaurant
-    orders = sorted(restaurant.orders, key=lambda order: order.created_at, reverse=True)
-    total = sum(order.total_cents for order in orders)
+    order_query = Order.query.filter_by(restaurant_id=restaurant.id).order_by(
+        Order.created_at.desc(), Order.id.desc(),
+    )
+    orders = order_query.paginate(
+        page=request.args.get("page", 1, type=int), per_page=PAGE_SIZE,
+        error_out=False,
+    )
+    total_orders = Order.query.filter_by(restaurant_id=restaurant.id).count()
+    total = db.session.query(db.func.sum(Order.total_cents)).filter_by(
+        restaurant_id=restaurant.id,
+    ).scalar() or 0
     popular = {}
     if has_feature(restaurant, "advanced_reports"):
-        for order in orders:
-            for item in json.loads(order.items_json):
+        snapshots = db.session.query(Order.items_json).filter_by(
+            restaurant_id=restaurant.id,
+        ).yield_per(500)
+        for (items_json,) in snapshots:
+            for item in json.loads(items_json or "[]"):
                 popular[item["product"]] = popular.get(item["product"], 0) + item["quantity"]
     return render_template("reports.html", orders=orders, total=total,
+                           total_orders=total_orders,
                            advanced=has_feature(restaurant, "advanced_reports"),
                            popular=sorted(popular.items(), key=lambda item: item[1], reverse=True)[:10])

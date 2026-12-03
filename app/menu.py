@@ -4,10 +4,13 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from flask import Blueprint, abort, jsonify, render_template, request
+from flask import Blueprint, abort, current_app, g, jsonify, render_template, request
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from .extensions import db
 from .models import (
+    AuditLog,
     Category,
     Coupon,
     DeliveryCity,
@@ -24,6 +27,20 @@ from .themes import normalize_theme
 bp = Blueprint("menu", __name__)
 
 
+@bp.get("/health")
+def health_check():
+    try:
+        db.session.execute(text("SELECT 1"))
+    except SQLAlchemyError as error:
+        db.session.rollback()
+        current_app.logger.error(
+            "health_check_failed request_id=%s error_type=%s",
+            getattr(g, "request_id", None), type(error).__name__,
+        )
+        return jsonify(status="unhealthy", database="unavailable"), 503
+    return jsonify(status="ok", database="ok")
+
+
 @bp.get("/")
 def home():
     plans = sorted(
@@ -34,6 +51,11 @@ def home():
         ),
     )
     return render_template("home.html", plans=plans)
+
+
+@bp.get("/como-funciona")
+def presentation():
+    return render_template("presentation.html")
 
 
 @bp.get("/<slug>")
@@ -133,6 +155,18 @@ def create_order(slug):
     )
     db.session.add(order)
     try:
+        db.session.flush()
+        db.session.add(AuditLog(
+            restaurant_id=restaurant.id,
+            action="order.created",
+            target_type="order",
+            target_id=str(order.id),
+            details_json=json.dumps({
+                "item_count": len(item_snapshots),
+                "delivery_fee_cents": delivery_fee,
+                "total_cents": total,
+            }, ensure_ascii=False),
+        ))
         db.session.commit()
     except Exception:
         db.session.rollback()

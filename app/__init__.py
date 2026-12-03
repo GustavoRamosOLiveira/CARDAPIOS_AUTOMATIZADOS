@@ -2,11 +2,14 @@ import json
 import os
 from pathlib import Path
 from datetime import timezone
+from time import perf_counter
 from urllib.parse import urlsplit
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import event
 from dotenv import load_dotenv
-from flask import Flask, render_template, request
+from flask import Flask, g, render_template, request
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .extensions import csrf, db, login_manager, migrate
@@ -84,9 +87,20 @@ def create_app(test_config=None):
     db.init_app(app)
     migrate.init_app(app, db)
     login_manager.init_app(app)
+    if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite:"):
+        with app.app_context():
+            engine = db.engine
+
+            @event.listens_for(engine, "connect")
+            def enable_sqlite_foreign_keys(connection, _record):
+                cursor = connection.cursor()
+                cursor.execute("PRAGMA foreign_keys=ON")
+                cursor.close()
 
     @app.before_request
     def set_menu_import_upload_limit():
+        g.request_id = uuid4().hex
+        g.request_started_at = perf_counter()
         if request.endpoint == "restaurant.preview_menu_import":
             request.max_content_length = app.config["MENU_IMPORT_MAX_UPLOAD_BYTES"]
 
@@ -137,6 +151,22 @@ def create_app(test_config=None):
 
     @app.after_request
     def add_security_headers(response):
+        request_id = getattr(g, "request_id", None)
+        if request_id:
+            response.headers.setdefault("X-Request-ID", request_id)
+        if request.path == "/health":
+            response.headers.setdefault("Cache-Control", "no-store")
+        elapsed = perf_counter() - getattr(g, "request_started_at", perf_counter())
+        if response.status_code >= 500:
+            app.logger.error(
+                "request_failed request_id=%s method=%s endpoint=%s status=%s",
+                request_id, request.method, request.endpoint, response.status_code,
+            )
+        elif elapsed >= 2:
+            app.logger.warning(
+                "slow_request request_id=%s method=%s endpoint=%s duration_ms=%d",
+                request_id, request.method, request.endpoint, int(elapsed * 1000),
+            )
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")

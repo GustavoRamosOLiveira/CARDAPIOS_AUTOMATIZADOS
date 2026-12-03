@@ -36,6 +36,7 @@ from app.models import (
     Category,
     DeliveryCity,
     DeliveryNeighborhood,
+    LoginRateLimit,
     Payment,
     Plan,
     Product,
@@ -257,7 +258,7 @@ class PlatformTestCase(unittest.TestCase):
         subscription = Subscription(
             restaurant_id=self.restaurant.id,
             plan_id=self.basic.id,
-            amount_cents=1990,
+            amount_cents=2000,
             provider_id="preapproval-webhook",
             status="authorized",
             external_reference="external-webhook-reference",
@@ -269,7 +270,7 @@ class PlatformTestCase(unittest.TestCase):
     def test_seed_has_exact_plans_and_courtesy_partner(self):
         self.assertEqual(
             [(plan.slug, plan.price_cents) for plan in Plan.query.order_by(Plan.price_cents).all()],
-            [("basic", 1990), ("professional", 3900), ("premium", 4900)],
+            [("basic", 2000), ("professional", 3000), ("premium", 5000)],
         )
         self.assertTrue(self.restaurant.courtesy)
         self.assertEqual(self.restaurant.access_override, "free")
@@ -366,7 +367,7 @@ class PlatformTestCase(unittest.TestCase):
             self.assertIn("WHERE status IN ('pending', 'authorized', 'paused')", ddl)
 
     def test_official_prices_are_fixed_in_code_and_displayed_consistently(self):
-        official_prices = {"basic": 1990, "professional": 3900, "premium": 4900}
+        official_prices = {"basic": 2000, "professional": 3000, "premium": 5000}
         for slug, price_cents in official_prices.items():
             plan = Plan.query.filter_by(slug=slug).one()
             plan.price_cents = 1
@@ -375,20 +376,20 @@ class PlatformTestCase(unittest.TestCase):
 
         home_page = self.client.get("/")
         self.assertEqual(home_page.status_code, 200)
-        for price in ("R$ 19,90", "R$ 39,00", "R$ 49,00"):
+        for price in ("R$ 20,00", "R$ 30,00", "R$ 50,00"):
             self.assertIn(price.encode(), home_page.data)
 
         self.login("manager@example.test", "Correct-Horse-Battery-2")
         billing_page = self.client.get("/cobranca/")
         self.assertEqual(billing_page.status_code, 200)
-        for price in ("R$ 19,90", "R$ 39,00", "R$ 49,00"):
+        for price in ("R$ 20,00", "R$ 30,00", "R$ 50,00"):
             self.assertIn(price.encode(), billing_page.data)
 
         self.client.post("/sair")
         self.login("admin@example.test", "Correct-Horse-Battery-1")
         admin_page = self.client.get("/admin/")
         self.assertEqual(admin_page.status_code, 200)
-        for price in ("R$ 19,90", "R$ 39,00", "R$ 49,00"):
+        for price in ("R$ 20,00", "R$ 30,00", "R$ 50,00"):
             self.assertIn(price.encode(), admin_page.data)
         self.assertNotIn(b'name="price"', admin_page.data)
 
@@ -474,13 +475,13 @@ class PlatformTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 303)
         payload = create_preapproval.call_args.kwargs["json"]
-        self.assertEqual(payload["auto_recurring"]["transaction_amount"], 49.0)
+        self.assertEqual(payload["auto_recurring"]["transaction_amount"], 50.0)
         self.assertEqual(
             create_preapproval.call_args.kwargs["headers"]["Authorization"],
             "Bearer APP_USR-test-token",
         )
         subscription = Subscription.query.filter_by(provider_id="preapproval-official-price").one()
-        self.assertEqual(subscription.amount_cents, 4900)
+        self.assertEqual(subscription.amount_cents, 5000)
 
     def test_invalid_provider_checkout_url_is_not_saved_or_redirected(self):
         self.login("manager@example.test", "Correct-Horse-Battery-2")
@@ -732,7 +733,7 @@ class PlatformTestCase(unittest.TestCase):
         db.session.refresh(basic)
         db.session.refresh(subscription)
         db.session.refresh(payment)
-        self.assertEqual(basic.price_cents, 1990)
+        self.assertEqual(basic.price_cents, 2000)
         self.assertEqual(subscription.amount_cents, 1777)
         self.assertEqual(subscription.status, "authorized")
         self.assertEqual(payment.amount_cents, 1777)
@@ -991,7 +992,7 @@ class PlatformTestCase(unittest.TestCase):
 
     def test_app_and_published_menu_assets_stay_in_sync(self):
         root = Path(__file__).parents[1]
-        for filename in ("menu.js", "style.css"):
+        for filename in ("menu.js", "style.css", "app-theme.js"):
             with self.subTest(filename=filename):
                 app_asset = (root / "app" / "static" / filename).read_bytes()
                 published_asset = (root / "public" / "static" / filename).read_bytes()
@@ -1717,6 +1718,183 @@ class PlatformTestCase(unittest.TestCase):
         self.assertEqual(admin_login.status_code, 302)
         self.assertIn("/admin/", admin_login.location)
 
+    def test_login_rate_limit_blocks_repeated_failed_attempts(self):
+        for attempt in range(9):
+            with self.subTest(attempt=attempt + 1):
+                response = self.login("unknown@example.test", "Wrong-Password-1")
+                self.assertEqual(response.status_code, 200)
+
+        limited = self.login("unknown@example.test", "Wrong-Password-1")
+        self.assertEqual(limited.status_code, 429)
+        bucket = LoginRateLimit.query.one()
+        self.assertEqual(bucket.attempts, 10)
+        self.assertNotEqual(bucket.ip_hash, "127.0.0.1")
+        self.assertEqual(len(bucket.ip_hash), 64)
+        self.assertEqual(
+            self.login("manager@example.test", "Correct-Horse-Battery-2").status_code,
+            429,
+        )
+
+    def test_health_and_presentation_routes_are_available(self):
+        health = self.client.get("/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.json, {"status": "ok", "database": "ok"})
+        self.assertEqual(health.headers["Cache-Control"], "no-store")
+        self.assertTrue(health.headers["X-Request-ID"])
+
+        presentation = self.client.get("/como-funciona")
+        self.assertEqual(presentation.status_code, 200)
+        self.assertEqual(presentation.data.count(b'class="tutorial-step"'), 6)
+        self.assertIn(b"Como funciona, passo a passo", presentation.data)
+        self.assertIn("Vídeos da plataforma".encode("utf-8"), presentation.data)
+        self.assertIn(b'data-theme-toggle', presentation.data)
+        theme_script = self.client.get("/static/app-theme.js")
+        self.assertEqual(theme_script.status_code, 200)
+
+    def test_archived_products_and_categories_can_be_restored(self):
+        self.product.is_featured = True
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+
+        archived_product = self.client.post(
+            f"/painel/produtos/{self.product.id}/excluir",
+        )
+        self.assertEqual(archived_product.status_code, 302)
+        db.session.refresh(self.product)
+        self.assertFalse(self.product.is_active)
+        self.assertTrue(self.product.is_featured)
+
+        archived_category = self.client.post(
+            f"/painel/categorias/{self.category.id}/excluir",
+        )
+        self.assertEqual(archived_category.status_code, 302)
+        db.session.refresh(self.category)
+        self.assertFalse(self.category.is_active)
+
+        restored_category = self.client.post(
+            f"/painel/categorias/{self.category.id}/restaurar",
+        )
+        self.assertEqual(restored_category.status_code, 302)
+        db.session.refresh(self.category)
+        self.assertTrue(self.category.is_active)
+
+        restored_product = self.client.post(
+            f"/painel/produtos/{self.product.id}",
+            data={
+                "name": self.product.name,
+                "price": "25.90",
+                "category_id": str(self.category.id),
+                "is_active": "yes",
+                "is_featured": "yes",
+            },
+        )
+        self.assertEqual(restored_product.status_code, 302)
+        db.session.refresh(self.product)
+        self.assertTrue(self.product.is_active)
+        self.assertTrue(self.product.is_featured)
+
+    def test_import_restores_archived_category_and_uses_active_plan_limits(self):
+        self.restaurant.plan = self.basic
+        self.basic.product_limit = 1
+        self.basic.category_limit = 2
+        self.product.is_active = False
+        archived_category = Category(
+            restaurant_id=self.restaurant.id, name="Bebidas", is_active=False,
+        )
+        db.session.add(archived_category)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+
+        import_page = self.client.get("/painel/importar-foto")
+        self.assertEqual(import_page.status_code, 200)
+        self.assertNotIn(b"Bebidas", import_page.data)
+
+        response = self.client.post("/painel/importar-foto/confirmar", data={
+            "product_name": ["Suco novo"],
+            "variation": [""],
+            "price": ["8.00"],
+            "category_name": ["Bebidas"],
+        })
+        self.assertEqual(response.status_code, 302)
+        db.session.refresh(archived_category)
+        self.assertTrue(archived_category.is_active)
+        imported = Product.query.filter_by(
+            restaurant_id=self.restaurant.id, name="Suco novo",
+        ).one()
+        self.assertTrue(imported.is_active)
+        self.assertEqual(imported.category_id, archived_category.id)
+        self.assertEqual(
+            Product.query.filter_by(
+                restaurant_id=self.restaurant.id, is_active=True,
+            ).count(),
+            1,
+        )
+
+    def test_restaurant_dashboard_paginates_product_history(self):
+        db.session.add_all([
+            Product(
+                restaurant_id=self.restaurant.id,
+                category_id=self.category.id,
+                name=f"A Produto {index:02d}",
+                price_cents=100,
+            )
+            for index in range(20)
+        ])
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+
+        first_page = self.client.get("/painel/?products_page=1")
+        self.assertEqual(first_page.status_code, 200)
+        self.assertIn("Página 1 de 2".encode("utf-8"), first_page.data)
+        self.assertNotIn("Hambúrguer".encode("utf-8"), first_page.data)
+
+        second_page = self.client.get("/painel/?products_page=2")
+        self.assertEqual(second_page.status_code, 200)
+        self.assertIn("Página 2 de 2".encode("utf-8"), second_page.data)
+        self.assertIn("Hambúrguer".encode("utf-8"), second_page.data)
+
+    def test_dashboard_and_reports_paginate_orders_and_keep_total(self):
+        base_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        orders = []
+        for index in range(21):
+            for status, label in (
+                ("Aguardando confirmação", "ativo"),
+                ("Concluído", "concluído"),
+            ):
+                orders.append(Order(
+                    restaurant_id=self.restaurant.id,
+                    customer_name=f"Cliente {label} {index:02d}",
+                    customer_phone="11987654321",
+                    fulfillment="pickup",
+                    payment_method="Pix",
+                    items_json="[]",
+                    subtotal_cents=100,
+                    total_cents=100,
+                    status=status,
+                    created_at=base_time + timedelta(seconds=index),
+                ))
+        db.session.add_all(orders)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+
+        dashboard = self.client.get(
+            "/painel/?active_page=2&completed_page=2",
+        )
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn("Cliente ativo 00".encode("utf-8"), dashboard.data)
+        self.assertIn("Cliente concluído 00".encode("utf-8"), dashboard.data)
+        self.assertIn("Página 2 de 2".encode("utf-8"), dashboard.data)
+
+        first_page = self.client.get("/painel/relatorios?page=1")
+        last_page = self.client.get("/painel/relatorios?page=3")
+        self.assertEqual(first_page.status_code, 200)
+        self.assertIn("Página 1 de 3".encode("utf-8"), first_page.data)
+        self.assertIn("Pedidos registrados", first_page.data.decode("utf-8"))
+        self.assertIn("42", first_page.data.decode("utf-8"))
+        self.assertEqual(last_page.status_code, 200)
+        self.assertIn("Página 3 de 3".encode("utf-8"), last_page.data)
+        self.assertIn("R$ 42,00".encode("utf-8"), last_page.data)
+
     def test_six_themes_and_light_dark_mode_persist_to_public_menu(self):
         self.login("manager@example.test", "Correct-Horse-Battery-2")
         for key, definition in THEMES.items():
@@ -2356,7 +2534,7 @@ class PlatformTestCase(unittest.TestCase):
 
     def post_mocked_payment_webhook(
         self, currency=None, include_currency=True, provider_status="approved",
-        amount=19.90, resource_id="payment-webhook-id", action="payment.updated",
+        amount=20.00, resource_id="payment-webhook-id", action="payment.updated",
         create_subscription=True, provider_response=_NO_PROVIDER_RESPONSE,
     ):
         if create_subscription:
@@ -2477,7 +2655,7 @@ class PlatformTestCase(unittest.TestCase):
             "external_reference": subscription.external_reference,
             "status": "authorized",
             "auto_recurring": {
-                "transaction_amount": 19.90,
+                "transaction_amount": 20.00,
                 "currency_id": "BRL",
                 "frequency": 1,
                 "frequency_type": "months",
@@ -2521,7 +2699,7 @@ class PlatformTestCase(unittest.TestCase):
             "external_reference": subscription.external_reference,
             "status": "cancelled",
             "auto_recurring": {
-                "transaction_amount": 19.90,
+                "transaction_amount": 20.00,
                 "currency_id": "BRL",
                 "frequency": 1,
                 "frequency_type": "months",
@@ -2544,7 +2722,7 @@ class PlatformTestCase(unittest.TestCase):
             "external_reference": previous.external_reference,
             "status": "cancelled",
             "auto_recurring": {
-                "transaction_amount": 19.90,
+                "transaction_amount": 20.00,
                 "currency_id": "BRL",
                 "frequency": 1,
                 "frequency_type": "months",
@@ -2653,11 +2831,11 @@ class PlatformTestCase(unittest.TestCase):
             {"id": "different-payment-id", "status": "approved"},
             {"id": "payment-webhook-id", "status": "approved", "currency_id": "BRL"},
             {"id": "payment-webhook-id", "status": "unknown", "currency_id": "BRL",
-             "transaction_amount": 19.90},
+             "transaction_amount": 20.00},
             {"id": "payment-webhook-id", "status": [], "currency_id": "BRL",
-             "transaction_amount": 19.90, "external_reference": "external-webhook-reference"},
+             "transaction_amount": 20.00, "external_reference": "external-webhook-reference"},
             {"id": "payment-webhook-id", "status": "approved", "currency_id": "BRL",
-             "transaction_amount": 19.90, "external_reference": {}},
+             "transaction_amount": 20.00, "external_reference": {}},
         )
         self.create_authorized_basic_subscription()
         for provider_response in invalid_responses:
@@ -2723,7 +2901,7 @@ class PlatformTestCase(unittest.TestCase):
                 db.session.flush()
                 restaurant.access_override = None
                 subscription = Subscription(
-                    restaurant_id=restaurant.id, plan_id=plan.id, amount_cents=1990,
+                    restaurant_id=restaurant.id, plan_id=plan.id, amount_cents=2000,
                     provider_id="preapproval-concurrent", status="authorized",
                     external_reference="concurrent-webhook-reference",
                 )
@@ -2742,7 +2920,7 @@ class PlatformTestCase(unittest.TestCase):
                 "preapproval_id": "preapproval-concurrent",
                 "external_reference": "concurrent-webhook-reference",
                 "status": "approved",
-                "transaction_amount": 19.90,
+                "transaction_amount": 20.00,
                 "currency_id": "BRL",
                 "date_approved": datetime.now(timezone.utc).isoformat(),
             }

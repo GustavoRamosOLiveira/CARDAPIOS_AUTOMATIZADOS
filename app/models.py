@@ -97,6 +97,7 @@ class Restaurant(db.Model):
     payments = db.relationship("Payment", back_populates="restaurant", cascade="all, delete-orphan")
     orders = db.relationship("Order", back_populates="restaurant", cascade="all, delete-orphan")
     coupons = db.relationship("Coupon", back_populates="restaurant", cascade="all, delete-orphan")
+    audit_logs = db.relationship("AuditLog", back_populates="restaurant")
     delivery_cities = db.relationship(
         "DeliveryCity", back_populates="restaurant", cascade="all, delete-orphan",
     )
@@ -240,15 +241,23 @@ class WebhookEvent(db.Model):
     processed_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+class LoginRateLimit(db.Model):
+    ip_hash = db.Column(db.String(64), primary_key=True)
+    attempts = db.Column(db.Integer, nullable=False)
+    window_started_at = db.Column(db.DateTime(timezone=True), nullable=False, index=True)
+
+
 class AuditLog(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     actor_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
+    restaurant_id = db.Column(db.Integer, db.ForeignKey("restaurant.id"), nullable=True, index=True)
     action = db.Column(db.String(100), nullable=False)
     target_type = db.Column(db.String(50), nullable=False)
     target_id = db.Column(db.String(100), nullable=False)
     details_json = db.Column(db.Text, nullable=False, default="{}")
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
     actor = db.relationship("User")
+    restaurant = db.relationship("Restaurant", back_populates="audit_logs")
 
 
 class Order(db.Model):

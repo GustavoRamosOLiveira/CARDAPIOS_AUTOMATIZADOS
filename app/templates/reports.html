@@ -2,9 +2,14 @@
 {% block title %}Relatórios{% endblock %}
 {% block content %}
 <h1>Relatórios de pedidos</h1>
-<div class="stats"><div class="stat"><span>Pedidos registrados</span><strong>{{ orders|length }}</strong></div><div class="stat"><span>Valor total dos pedidos</span><strong>{{ total|brl }}</strong></div></div>
+<div class="stats"><div class="stat"><span>Pedidos registrados</span><strong>{{ total_orders }}</strong></div><div class="stat"><span>Valor total dos pedidos</span><strong>{{ total|brl }}</strong></div></div>
 {% if advanced %}<section class="panel"><h2>Produtos mais pedidos</h2>{% for name, quantity in popular %}<p>{{ name }} <strong>{{ quantity }} unidades</strong></p>{% else %}<p>Ainda não há dados suficientes.</p>{% endfor %}</section>{% endif %}
 <section class="panel table-wrap"><table><thead><tr><th>Pedido</th><th>Data</th><th>Cliente</th><th>Entrega/retirada</th><th>Total</th></tr></thead><tbody>
 {% for order in orders %}<tr><td>#{{ order.id }}</td><td>{{ order.created_at }}</td><td>{{ order.customer_name }}</td><td>{{ order.fulfillment }}</td><td>{{ order.total_cents|brl }}</td></tr>{% else %}<tr><td colspan="5">Ainda não há pedidos.</td></tr>{% endfor %}
 </tbody></table></section>
+{% if orders.pages > 1 %}<nav class="pagination" aria-label="Paginação dos relatórios">
+  {% if orders.has_prev %}<a href="{{ url_for('restaurant.reports', page=orders.prev_num) }}">Anterior</a>{% endif %}
+  <span>Página {{ orders.page }} de {{ orders.pages }}</span>
+  {% if orders.has_next %}<a href="{{ url_for('restaurant.reports', page=orders.next_num) }}">Próxima</a>{% endif %}
+</nav>{% endif %}
 {% endblock %}
