@@ -82,7 +82,9 @@
       if (latestQuote) {
         deliveryFeeLine.textContent = `Taxa de entrega: ${formatMoney(latestQuote.delivery_fee_cents)}`;
       } else if (config.deliveryRatesEnabled && document.getElementById("fulfillment").value === "delivery") {
-        deliveryFeeLine.textContent = "Selecione cidade e bairro para calcular a entrega.";
+        deliveryFeeLine.textContent = deliveryCity && deliveryCity.options.length <= 1
+          ? "Entrega indisponível: o restaurante ainda não cadastrou cidades."
+          : "Selecione cidade e bairro para calcular a entrega.";
       } else {
         deliveryFeeLine.textContent = "Entrega: R$ 0,00";
       }
@@ -105,7 +107,9 @@
     if (config.deliveryRatesEnabled && fulfillment === "delivery"
         && (!deliveryCity.value || !deliveryNeighborhood.value)) {
       errorBox.className = "notice info";
-      errorBox.textContent = "Selecione uma cidade e um bairro para calcular a taxa.";
+      errorBox.textContent = deliveryCity.options.length <= 1
+        ? "Entrega indisponível: o restaurante ainda não cadastrou cidades."
+        : "Selecione uma cidade e um bairro para calcular a taxa.";
       errorBox.hidden = false;
       return false;
     }

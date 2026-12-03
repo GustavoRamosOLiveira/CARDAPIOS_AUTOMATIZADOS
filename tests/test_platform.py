@@ -979,6 +979,16 @@ class PlatformTestCase(unittest.TestCase):
         self.assertIn(f'value="{self.delivery_city.id}">Campinas'.encode(), response.data)
         self.assertIn(b'id="delivery-neighborhood"', response.data)
 
+    def test_public_checkout_explains_delivery_is_unavailable_without_cities(self):
+        db.session.delete(self.delivery_city)
+        db.session.commit()
+        response = self.client.get(f"/{self.restaurant.slug}")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            "Entrega indisponível: o restaurante ainda não cadastrou cidades.".encode(),
+            response.data,
+        )
+
     def test_app_and_published_menu_assets_stay_in_sync(self):
         root = Path(__file__).parents[1]
         for filename in ("menu.js", "style.css"):

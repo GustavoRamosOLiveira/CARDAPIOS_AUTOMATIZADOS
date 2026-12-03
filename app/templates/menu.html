@@ -46,7 +46,7 @@
   <h2>Seu pedido</h2><div id="cart-items"></div>
   <p id="cart-empty" class="muted">Seu carrinho está vazio.</p>
   <button id="refresh-quote" class="button secondary small" type="button">Atualizar total no servidor</button>
-  <p id="delivery-fee-line" class="muted">{% if has_feature(restaurant, 'delivery') %}Selecione cidade e bairro para calcular a entrega.{% else %}Entrega: R$ 0,00{% endif %}</p>
+  <p id="delivery-fee-line" class="muted">{% if has_feature(restaurant, 'delivery') %}{% if delivery_cities %}Selecione cidade e bairro para calcular a entrega.{% else %}Entrega indisponível: o restaurante ainda não cadastrou cidades.{% endif %}{% else %}Entrega: R$ 0,00{% endif %}</p>
   <p class="cart-total-line">Total: <strong id="checkout-total">R$ 0,00</strong></p>
   <form id="checkout-form" class="stack">
     <label>Seu nome<input name="customer_name" maxlength="120" required></label>
