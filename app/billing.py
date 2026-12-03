@@ -124,12 +124,7 @@ def checkout():
         current_app.logger.exception("Falha ao criar assinatura no Mercado Pago")
         return jsonify(error="Não foi possível iniciar o checkout no Mercado Pago. Tente novamente."), 502
     provider_id = result.get("id") if isinstance(result, dict) else None
-    if (
-        isinstance(provider_id, bool)
-        or not isinstance(provider_id, (str, int))
-        or not str(provider_id)
-        or len(str(provider_id)) > 100
-    ):
+    if not provider_id:
         current_app.logger.error("Resposta sem ID ao criar assinatura no Mercado Pago")
         return jsonify(error="O Mercado Pago retornou uma resposta incompleta. Tente novamente."), 502
     subscription.provider_id = str(provider_id)
@@ -287,11 +282,7 @@ def webhook():
                 if provider_status not in PAYMENT_STATUS_RANK:
                     raise ValueError("Status de pagamento inválido retornado pelo Mercado Pago.")
                 provider_currency = provider.get("currency_id")
-                currency = (
-                    provider_currency
-                    if isinstance(provider_currency, str) and len(provider_currency) <= 8
-                    else ""
-                )
+                currency = provider_currency if isinstance(provider_currency, str) else ""
                 if currency != "BRL":
                     provider_status = f"currency_mismatch:{provider_status}"
                     current_app.logger.error(
@@ -379,7 +370,7 @@ def _amount_to_cents(value):
 
 
 def _is_mercadopago_url(value):
-    if not isinstance(value, str) or len(value) > 1000:
+    if not isinstance(value, str):
         return False
     parsed = urlparse(value)
     allowed_domains = (

@@ -4,7 +4,6 @@
   let idempotencyKey = crypto.randomUUID();
   let isSubmittingOrder = false;
   let orderWasRegistered = false;
-  let quoteSequence = 0;
   const orderRequestTimeoutMs = 30000;
   const dialog = document.getElementById("cart-dialog");
   const formatMoney = (cents) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -58,11 +57,9 @@
       container.append(row);
     });
     document.getElementById("cart-count").textContent = count;
-    if (!cart.length) {
-      quoteSequence += 1;
-      document.getElementById("cart-total").textContent = formatMoney(0);
-      document.getElementById("checkout-total").textContent = formatMoney(0);
-    }
+    const total = estimateTotal();
+    document.getElementById("cart-total").textContent = formatMoney(total);
+    document.getElementById("checkout-total").textContent = formatMoney(total);
     document.getElementById("cart-empty").hidden = cart.length > 0;
     document.getElementById("submit-order").disabled = cart.length === 0;
     document.getElementById("refresh-quote").disabled = cart.length === 0;
@@ -70,7 +67,6 @@
 
   async function refreshQuote() {
     if (!cart.length) return;
-    const currentQuote = ++quoteSequence;
     const formData = new FormData(document.getElementById("checkout-form"));
     const payload = Object.fromEntries(formData.entries());
     payload.items = cart.map(({ product_id, quantity, addon_ids, note }) => ({ product_id, quantity, addon_ids, note }));
@@ -83,24 +79,28 @@
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Não foi possível calcular o total.");
-      if (currentQuote !== quoteSequence) return;
-      const total = result.delivery_fee_pending
-        ? `Parcial ${formatMoney(result.partial_total_cents)} · taxa a confirmar`
-        : formatMoney(result.total_cents);
-      document.getElementById("checkout-total-label").textContent = result.delivery_fee_pending
-        ? "Total parcial — sem taxa de entrega"
-        : "Total";
+      const total = formatMoney(result.total_cents);
       document.getElementById("checkout-total").textContent = total;
       document.getElementById("cart-total").textContent = total;
       errorBox.hidden = true;
     } catch (error) {
-      if (currentQuote !== quoteSequence) return;
-      document.getElementById("checkout-total-label").textContent = "Total";
-      document.getElementById("checkout-total").textContent = "—";
-      document.getElementById("cart-total").textContent = "—";
       errorBox.textContent = error.message || "Falha ao calcular o total.";
       errorBox.hidden = false;
     }
+  }
+
+  function estimateTotal() {
+    const fulfillment = document.getElementById("fulfillment").value;
+    return cart.reduce((sum, item) => {
+      const product = document.querySelector(`[data-product-id="${item.product_id}"]`).closest(".product-card");
+      const price = Math.round(Number(product.querySelector(".price").textContent.replace(/[^\d,]/g, "").replace(",", ".")) * 100);
+      const addonPrices = item.addon_ids.reduce((total, addonId) => {
+        const label = product.querySelector(`.addon-choice[value="${addonId}"]`).parentElement.textContent;
+        const match = label.match(/R\$\s*([\d.,]+)/);
+        return total + (match ? Math.round(Number(match[1].replace(".", "").replace(",", ".")) * 100) : 0);
+      }, 0);
+      return sum + (price + addonPrices) * item.quantity;
+    }, fulfillment === "delivery" ? config.deliveryFee : 0);
   }
 
   document.getElementById("open-cart").addEventListener("click", () => dialog.showModal());
@@ -108,12 +108,8 @@
   document.getElementById("fulfillment").addEventListener("change", (event) => {
     document.getElementById("address-field").hidden = event.target.value !== "delivery";
     document.querySelector('[name="address"]').required = event.target.value === "delivery";
-    document.getElementById("delivery-location-field").hidden = event.target.value !== "delivery";
     renderCart();
     refreshQuote();
-  });
-  document.querySelectorAll("[name='delivery_city'], [name='delivery_state']").forEach((field) => {
-    field.addEventListener("change", refreshQuote);
   });
   const coupon = document.querySelector('[name="coupon_code"]');
   if (coupon) coupon.addEventListener("change", refreshQuote);
@@ -176,9 +172,7 @@
       whatsappLink.href = result.whatsapp_url;
       whatsappLink.hidden = false;
       errorBox.className = "notice success";
-      errorBox.textContent = result.delivery_fee_pending
-        ? `Pedido #${result.order_id} registrado com taxa de entrega pendente. O restaurante confirmará o valor no WhatsApp.`
-        : `Pedido #${result.order_id} registrado. Se o WhatsApp n\u00e3o abrir automaticamente, toque no bot\u00e3o abaixo.`;
+      errorBox.textContent = `Pedido #${result.order_id} registrado. Se o WhatsApp n\u00e3o abrir automaticamente, toque no bot\u00e3o abaixo.`;
       submit.textContent = "Pedido registrado";
       if (whatsappWindow && !whatsappWindow.closed) {
         try {

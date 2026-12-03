@@ -4,33 +4,15 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from flask import Blueprint, abort, current_app, g, jsonify, render_template, request
-from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from flask import Blueprint, abort, jsonify, render_template, request
 
 from .extensions import db
-from .delivery import normalize_delivery_city, normalize_delivery_state
-from .models import AuditLog, Category, Coupon, DeliveryRate, Order, Product, ProductAddon, Restaurant
+from .models import Category, Coupon, Order, Product, ProductAddon, Restaurant
 from .models import Plan
 from .permissions import can_access_menu, has_feature
 from .themes import normalize_theme
 
 bp = Blueprint("menu", __name__)
-MAX_ORDER_TOTAL_CENTS = 2_147_483_647
-
-
-@bp.get("/health")
-def health_check():
-    try:
-        db.session.execute(text("SELECT 1"))
-    except SQLAlchemyError as error:
-        db.session.rollback()
-        current_app.logger.error(
-            "health_check_failed request_id=%s error_type=%s",
-            getattr(g, "request_id", None), type(error).__name__,
-        )
-        return jsonify(status="unhealthy", database="unavailable"), 503
-    return jsonify(status="ok", database="ok")
 
 
 @bp.get("/")
@@ -43,11 +25,6 @@ def home():
         ),
     )
     return render_template("home.html", plans=plans)
-
-
-@bp.get("/como-funciona")
-def presentation():
-    return render_template("presentation.html")
 
 
 @bp.get("/<slug>")
@@ -109,35 +86,17 @@ def create_order(slug):
     subtotal = price_quote["subtotal_cents"]
     discount = price_quote["discount_cents"]
     delivery_fee = price_quote["delivery_fee_cents"]
-    delivery_pending = price_quote["delivery_fee_pending"]
-    total = (
-        price_quote["partial_total_cents"]
-        if delivery_pending else price_quote["total_cents"]
-    )
+    total = price_quote["total_cents"]
     order = Order(
         restaurant_id=restaurant.id, customer_name=customer, customer_phone=phone,
         idempotency_key=idempotency_key,
         fulfillment=fulfillment, address=address, payment_method=payment_method,
-        delivery_city=price_quote["delivery_city"],
-        delivery_state=price_quote["delivery_state"],
         notes=notes, items_json=json.dumps(item_snapshots, ensure_ascii=False),
         subtotal_cents=subtotal, delivery_fee_cents=delivery_fee,
         discount_cents=discount, total_cents=total,
-        delivery_fee_status="pending" if delivery_pending else "confirmed",
     )
     db.session.add(order)
     try:
-        db.session.flush()
-        db.session.add(AuditLog(
-            restaurant_id=restaurant.id,
-            action="order.created",
-            target_type="order",
-            target_id=str(order.id),
-            details_json=json.dumps({
-                "item_count": len(item_snapshots),
-                "delivery_fee_status": order.delivery_fee_status,
-            }),
-        ))
         db.session.commit()
     except Exception:
         db.session.rollback()
@@ -159,7 +118,7 @@ def _order_response(order, restaurant):
     subtotal = order.subtotal_cents
     discount = order.discount_cents
     delivery_fee = order.delivery_fee_cents
-    delivery_pending = order.delivery_fee_status == "pending"
+    total = order.total_cents
     lines_text = [
         f"- {item['quantity']}x {item['product']} — R$ {_format_money(item['unit_price_cents'])}"
         + (f" (adicionais: {', '.join(item['addons'])})" if item["addons"] else "")
@@ -170,31 +129,14 @@ def _order_response(order, restaurant):
         f"Olá! Novo pedido #{order.id}\n\n" + "\n".join(lines_text)
         + f"\n\nCliente: {customer}\nTelefone: {phone}"
         + (f"\nEndereço: {address}" if fulfillment == "delivery" else "\nRetirada no estabelecimento")
-        + (
-            f"\nCidade: {order.delivery_city}/{order.delivery_state}"
-            if fulfillment == "delivery" and order.delivery_city and order.delivery_state
-            else ""
-        )
         + f"\nPagamento: {payment_method}"
         + (f"\nObservações: {notes}" if notes else "")
         + f"\nSubtotal: R$ {_format_money(subtotal)}"
         + (f"\nDesconto: -R$ {_format_money(discount)}" if discount else "")
-        + (
-            "\nTaxa de entrega a confirmar; o total final será informado pelo restaurante."
-            if delivery_pending else
-            (f"\nEntrega: R$ {_format_money(delivery_fee)}" if delivery_fee else "")
-        )
-        + (
-            f"\nTotal: R$ {_format_money(order.total_cents)}"
-            if not delivery_pending else
-            f"\nTotal parcial (sem taxa de entrega): R$ {_format_money(subtotal - discount)}"
-        )
+        + (f"\nEntrega: R$ {_format_money(delivery_fee)}" if delivery_fee else "")
+        + f"\nTotal: R$ {_format_money(order.total_cents)}"
     )
-    return jsonify(
-                   order_id=order.id,
-                   total_cents=None if delivery_pending else order.total_cents,
-                   partial_total_cents=(subtotal - discount) if delivery_pending else None,
-                   delivery_fee_pending=delivery_pending,
+    return jsonify(order_id=order.id, total_cents=total,
                    whatsapp_url=f"https://wa.me/{restaurant.phone}?text={quote(message)}")
 
 
@@ -265,7 +207,7 @@ def _calculate_quote(restaurant, payload):
                 return None, ("Adicional inválido.", 400)
         unit = product.price_cents + sum(addon.price_cents for addon in addons)
         subtotal += unit * quantity
-        if subtotal > MAX_ORDER_TOTAL_CENTS:
+        if subtotal > 2_147_483_647:
             return None, ("O valor do pedido excede o limite permitido.", 400)
         item_snapshots.append({
             "product": product.name, "quantity": quantity, "unit_price_cents": unit,
@@ -281,45 +223,16 @@ def _calculate_quote(restaurant, payload):
         if not coupon or (coupon.expires_at and _as_utc(coupon.expires_at) <= datetime.now(timezone.utc)):
             return None, ("Cupom inválido ou expirado.", 400)
         discount = subtotal * coupon.discount_percent // 100
-    city, city_key = normalize_delivery_city(payload.get("delivery_city"))
-    state = normalize_delivery_state(payload.get("delivery_state"))
-    delivery_pending = False
-    delivery_fee = 0
-    if fulfillment == "delivery":
-        if not has_feature(restaurant, "delivery"):
-            delivery_pending = True
-        else:
-            has_city_rates = DeliveryRate.query.filter_by(restaurant_id=restaurant.id).first() is not None
-            if has_city_rates:
-                if not city or not state:
-                    return None, ("Informe a cidade e a UF para calcular a taxa de entrega.", 400)
-                rate = DeliveryRate.query.filter_by(
-                    restaurant_id=restaurant.id, city_key=city_key, state=state,
-                ).first()
-                if rate:
-                    delivery_fee = rate.fee_cents
-                else:
-                    delivery_pending = True
-            else:
-                delivery_fee = restaurant.delivery_fee_cents
-    total = (
-        None if delivery_pending
-        else max(0, subtotal - discount + delivery_fee)
+    delivery_fee = (
+        restaurant.delivery_fee_cents
+        if fulfillment == "delivery" and has_feature(restaurant, "delivery") else 0
     )
-    if total is not None and total > MAX_ORDER_TOTAL_CENTS:
-        return None, ("O valor do pedido excede o limite permitido.", 400)
     return {
         "items": item_snapshots,
         "subtotal_cents": subtotal,
         "discount_cents": discount,
         "delivery_fee_cents": delivery_fee,
-        "delivery_fee_pending": delivery_pending,
-        "delivery_city": city if fulfillment == "delivery" else None,
-        "delivery_state": state if fulfillment == "delivery" else None,
-        "total_cents": total,
-        "partial_total_cents": (
-            max(0, subtotal - discount) if delivery_pending else None
-        ),
+        "total_cents": max(0, subtotal - discount + delivery_fee),
     }, None
 
 

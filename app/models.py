@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timezone
 
 from flask_login import UserMixin
-from sqlalchemy import ForeignKeyConstraint, Index, text
+from sqlalchemy import Index, text
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .extensions import db, login_manager
@@ -97,8 +97,6 @@ class Restaurant(db.Model):
     payments = db.relationship("Payment", back_populates="restaurant", cascade="all, delete-orphan")
     orders = db.relationship("Order", back_populates="restaurant", cascade="all, delete-orphan")
     coupons = db.relationship("Coupon", back_populates="restaurant", cascade="all, delete-orphan")
-    delivery_rates = db.relationship("DeliveryRate", back_populates="restaurant", cascade="all, delete-orphan")
-    audit_logs = db.relationship("AuditLog", back_populates="restaurant")
 
 
 class Category(db.Model):
@@ -108,13 +106,8 @@ class Category(db.Model):
     sort_order = db.Column(db.Integer, nullable=False, default=0)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     restaurant = db.relationship("Restaurant", back_populates="categories")
-    products = db.relationship(
-        "Product", back_populates="category", foreign_keys="Product.category_id",
-    )
-    __table_args__ = (
-        db.UniqueConstraint("restaurant_id", "name"),
-        db.UniqueConstraint("id", "restaurant_id", name="uq_category_id_restaurant"),
-    )
+    products = db.relationship("Product", back_populates="category")
+    __table_args__ = (db.UniqueConstraint("restaurant_id", "name"),)
 
 
 class Product(db.Model):
@@ -130,17 +123,8 @@ class Product(db.Model):
     available_from = db.Column(db.DateTime(timezone=True), nullable=True)
     available_until = db.Column(db.DateTime(timezone=True), nullable=True)
     restaurant = db.relationship("Restaurant", back_populates="products")
-    category = db.relationship(
-        "Category", back_populates="products", foreign_keys=[category_id],
-    )
+    category = db.relationship("Category", back_populates="products")
     addons = db.relationship("ProductAddon", back_populates="product", cascade="all, delete-orphan")
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["category_id", "restaurant_id"],
-            ["category.id", "category.restaurant_id"],
-            name="fk_product_category_tenant",
-        ),
-    )
 
 
 class ProductAddon(db.Model):
@@ -166,7 +150,6 @@ class Subscription(db.Model):
     restaurant = db.relationship("Restaurant", back_populates="subscriptions")
     plan = db.relationship("Plan")
     __table_args__ = (
-        db.UniqueConstraint("id", "restaurant_id", name="uq_subscription_id_restaurant"),
         Index(
             "uq_subscription_open_per_restaurant",
             "restaurant_id",
@@ -188,14 +171,7 @@ class Payment(db.Model):
     approved_at = db.Column(db.DateTime(timezone=True), nullable=True)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
     restaurant = db.relationship("Restaurant", back_populates="payments")
-    subscription = db.relationship("Subscription", foreign_keys=[subscription_id])
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["subscription_id", "restaurant_id"],
-            ["subscription.id", "subscription.restaurant_id"],
-            name="fk_payment_subscription_tenant",
-        ),
-    )
+    subscription = db.relationship("Subscription")
 
 
 class Coupon(db.Model):
@@ -216,39 +192,15 @@ class WebhookEvent(db.Model):
     processed_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
 
 
-class LoginRateLimit(db.Model):
-    ip_hash = db.Column(db.String(64), primary_key=True)
-    attempts = db.Column(db.Integer, nullable=False)
-    window_started_at = db.Column(db.DateTime(timezone=True), nullable=False, index=True)
-
-
 class AuditLog(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     actor_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
-    restaurant_id = db.Column(db.Integer, db.ForeignKey("restaurant.id"), nullable=True, index=True)
     action = db.Column(db.String(100), nullable=False)
     target_type = db.Column(db.String(50), nullable=False)
     target_id = db.Column(db.String(100), nullable=False)
     details_json = db.Column(db.Text, nullable=False, default="{}")
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
     actor = db.relationship("User")
-    restaurant = db.relationship("Restaurant", back_populates="audit_logs")
-
-
-class DeliveryRate(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    restaurant_id = db.Column(db.Integer, db.ForeignKey("restaurant.id"), nullable=False, index=True)
-    city = db.Column(db.String(100), nullable=False)
-    city_key = db.Column(db.String(100), nullable=False)
-    state = db.Column(db.String(2), nullable=False)
-    fee_cents = db.Column(db.Integer, nullable=False)
-    restaurant = db.relationship("Restaurant", back_populates="delivery_rates")
-    __table_args__ = (
-        db.UniqueConstraint(
-            "restaurant_id", "city_key", "state",
-            name="uq_delivery_rate_restaurant_city_state",
-        ),
-    )
 
 
 class Order(db.Model):
@@ -259,16 +211,11 @@ class Order(db.Model):
     customer_phone = db.Column(db.String(30), nullable=False)
     fulfillment = db.Column(db.String(20), nullable=False)
     address = db.Column(db.String(250), nullable=False, default="")
-    delivery_city = db.Column(db.String(100), nullable=True)
-    delivery_state = db.Column(db.String(2), nullable=True)
     payment_method = db.Column(db.String(30), nullable=False)
     notes = db.Column(db.String(500), nullable=False, default="")
     items_json = db.Column(db.Text, nullable=False)
     subtotal_cents = db.Column(db.Integer, nullable=False)
     delivery_fee_cents = db.Column(db.Integer, nullable=False, default=0)
-    delivery_fee_status = db.Column(
-        db.String(20), nullable=False, default="confirmed", server_default="confirmed",
-    )
     total_cents = db.Column(db.Integer, nullable=False)
     discount_cents = db.Column(db.Integer, nullable=False, default=0)
     status = db.Column(db.String(30), nullable=False, default="Aguardando confirmação")

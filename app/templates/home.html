@@ -5,12 +5,9 @@
   <p class="eyebrow">Plataforma para restaurantes</p>
   <h1>Seu cardápio digital.<br>Seu canal direto de pedidos.</h1>
   <p>Cadastre produtos, personalize sua página e receba pedidos organizados pelo WhatsApp.</p>
-  <div class="home-actions">
-    <a class="button" href="{{ url_for('menu.presentation') }}">Conheça a plataforma</a>
-    <a class="button secondary" href="{{ url_for('auth.login') }}">Acessar painel</a>
-  </div>
+  <a class="button" href="{{ url_for('auth.login') }}">Acessar painel</a>
 </section>
-<h2 id="planos">Planos mensais</h2>
+<h2>Planos mensais</h2>
 <div class="plan-grid">
 {% for plan in plans %}
   <section class="plan-card">

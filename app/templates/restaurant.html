@@ -3,7 +3,7 @@
 {% block content %}
 <div class="page-heading"><div><p class="eyebrow">{{ restaurant.plan.name }}</p><h1>{{ restaurant.name }}</h1><p class="muted">Cardápio: <span id="menu-link">{{ config['APP_BASE_URL'] }}/{{ restaurant.slug }}</span></p><button id="copy-menu-link" class="button secondary small" type="button" data-url="{{ config['APP_BASE_URL'] }}/{{ restaurant.slug }}">Copiar link</button><span id="copy-status" class="muted" role="status"></span></div><a class="button secondary" target="_blank" rel="noopener" href="{{ url_for('menu.public_menu', slug=restaurant.slug) }}">Visualizar cardápio</a></div>
 {% if restaurant.access_override == 'blocked' or not restaurant.is_active %}<div class="notice error">O acesso ao cardápio está bloqueado pelo administrador.</div>{% elif trial_active %}<div class="notice info">Teste gratuito Premium ativo até {{ restaurant.trial_ends_at|local_datetime }}. Depois desse horário, o acesso dependerá da confirmação da assinatura e do pagamento.</div>{% elif not menu_access %}<div class="notice info">O cardápio não é público até que um pagamento seja confirmado ou o administrador conceda cortesia. <a href="{{ url_for('billing.plans') }}">Ver planos</a>.</div>{% endif %}
-<div class="stats"><div class="stat"><span>Produtos</span><strong>{{ counts.products }}{% if restaurant.plan.product_limit %} / {{ restaurant.plan.product_limit }}{% endif %}</strong></div><div class="stat"><span>Categorias</span><strong>{{ counts.categories }}{% if restaurant.plan.category_limit %} / {{ restaurant.plan.category_limit }}{% endif %}</strong></div><div class="stat"><span>Pedidos</span><strong>{{ counts.orders }}</strong></div></div>
+<div class="stats"><div class="stat"><span>Produtos</span><strong>{{ counts.products }}{% if restaurant.plan.product_limit %} / {{ restaurant.plan.product_limit }}{% endif %}</strong></div><div class="stat"><span>Categorias</span><strong>{{ counts.categories }}{% if restaurant.plan.category_limit %} / {{ restaurant.plan.category_limit }}{% endif %}</strong></div><div class="stat"><span>Pedidos</span><strong>{{ counts.orders|length }}</strong></div></div>
 <section class="panel">
   <h2>Informações do estabelecimento</h2>
   <form method="post" action="{{ url_for('restaurant.update_profile') }}" class="form-grid">
@@ -11,41 +11,12 @@
     <label>Nome<input name="name" value="{{ restaurant.name }}" required></label>
     <label>WhatsApp com DDD<input name="phone" value="{{ restaurant.phone }}" required></label>
     <label>Endereço<input name="address" value="{{ restaurant.address }}"></label>
-    <label>Taxa padrão de entrega (R$)<input name="delivery_fee" type="number" step="0.01" min="0" value="{{ '%.2f'|format(restaurant.delivery_fee_cents/100) }}" {% if not plan_features.get('delivery') %}disabled{% endif %}></label>
+    <label>Taxa de entrega (R$)<input name="delivery_fee" type="number" step="0.01" min="0" value="{{ '%.2f'|format(restaurant.delivery_fee_cents/100) }}" {% if not plan_features.get('delivery') %}disabled{% endif %}></label>
     <label class="wide">Descrição<input name="description" value="{{ restaurant.description }}"></label>
     <label class="wide">Horários de funcionamento<input name="opening_hours" value="{{ restaurant.opening_hours }}" placeholder="Ex.: Seg-Sáb, 18h às 23h"></label>
     <button class="button" type="submit">Salvar informações</button>
   </form>
-  {% if plan_features.get('delivery') %}<p class="muted">A taxa padrão é usada enquanto nenhuma taxa por cidade estiver cadastrada. Depois disso, cidades sem valor definido ficam com a taxa pendente de confirmação.</p>{% endif %}
 </section>
-{% if plan_features.get('delivery') %}
-<section class="panel" id="taxas-entrega">
-  <h2>Taxas de entrega por cidade</h2>
-  <p class="muted">Os valores são calculados no servidor. Ao adicionar uma taxa por cidade/UF, pedidos fora da lista ficam pendentes até você confirmar o valor.</p>
-  <form method="post" action="{{ url_for('restaurant.create_delivery_rate') }}" class="inline-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <input name="city" maxlength="100" placeholder="Cidade" required>
-    <input name="state" maxlength="2" pattern="[A-Za-z]{2}" placeholder="UF" required>
-    <input name="fee" type="number" min="0" step="0.01" placeholder="Taxa (R$)" required>
-    <button class="button small" type="submit">Adicionar taxa</button>
-  </form>
-  {% for rate in delivery_rates %}
-  <div class="row-control">
-    <form method="post" action="{{ url_for('restaurant.update_delivery_rate', rate_id=rate.id) }}" class="inline-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <input name="city" value="{{ rate.city }}" maxlength="100" required>
-      <input name="state" value="{{ rate.state }}" maxlength="2" pattern="[A-Za-z]{2}" required>
-      <input name="fee" type="number" min="0" step="0.01" value="{{ '%.2f'|format(rate.fee_cents/100) }}" required>
-      <button class="button secondary small" type="submit">Salvar</button>
-    </form>
-    <form method="post" action="{{ url_for('restaurant.delete_delivery_rate', rate_id=rate.id) }}">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button class="link-button danger" type="submit">Remover</button>
-    </form>
-  </div>
-  {% else %}<p class="muted">Nenhuma taxa por cidade cadastrada. A taxa padrão será aplicada aos pedidos.</p>{% endfor %}
-</section>
-{% endif %}
 <section class="panel" id="categorias">
   <h2>Categorias</h2>
   <form method="post" action="{{ url_for('restaurant.create_category') }}" class="inline-form">
@@ -56,22 +27,18 @@
   <div class="row-control">
     <form method="post" action="{{ url_for('restaurant.update_category', category_id=category.id) }}" class="inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="name" value="{{ category.name }}" required>
-      <button class="button secondary small" type="submit">{{ 'Renomear' if category.is_active else 'Salvar nome' }}</button>
+      <button class="button secondary small" type="submit">Renomear</button>
     </form>
-    {% if category.is_active %}
-    <form method="post" action="{{ url_for('restaurant.delete_category', category_id=category.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">Arquivar</button></form>
-    {% else %}
-    <form method="post" action="{{ url_for('restaurant.restore_category', category_id=category.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button secondary small">Restaurar</button></form>
-    {% endif %}
+    <form method="post" action="{{ url_for('restaurant.delete_category', category_id=category.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">Excluir</button></form>
   </div>{% else %}<p class="muted">Cadastre a primeira categoria.</p>{% endfor %}
 </section>
 <section class="panel">
   <h2>Adicionar produto</h2>
-  {% if active_categories %}
+  {% if categories %}
   <form method="post" action="{{ url_for('restaurant.create_product') }}" class="form-grid">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label>Nome<input name="name" maxlength="255" required></label><label>Preço (R$)<input name="price" type="number" min="0.01" step="0.01" required></label>
-    <label>Categoria<select name="category_id">{% for category in active_categories %}<option value="{{ category.id }}">{{ category.name }}</option>{% endfor %}</select></label>
+    <label>Categoria<select name="category_id">{% for category in categories %}<option value="{{ category.id }}">{{ category.name }}</option>{% endfor %}</select></label>
     <label>URL da imagem<input name="image_url" type="url" placeholder="https://..."></label>
     <label class="wide">Descrição<input name="description"></label>
     <button class="button" type="submit">Adicionar produto</button>
@@ -80,11 +47,11 @@
 </section>
 <section class="panel" id="produtos"><div class="page-heading"><h2>Produtos</h2><a class="button secondary" href="{{ url_for('restaurant.menu_import') }}">Importar cardápio</a></div>
 {% for product in products %}
-  <details class="record"><summary><strong>{{ product.name }}</strong> · {{ product.price_cents|brl }} · {{ product.category.name }}{% if not product.is_active %} · Arquivado{% endif %}</summary>
+  <details class="record"><summary><strong>{{ product.name }}</strong> · {{ product.price_cents|brl }} · {{ product.category.name }}</summary>
     <form method="post" action="{{ url_for('restaurant.update_product', product_id=product.id) }}" class="form-grid compact">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label>Nome<input name="name" value="{{ product.name }}" maxlength="255" required></label><label>Preço (R$)<input name="price" type="number" min="0.01" step="0.01" value="{{ '%.2f'|format(product.price_cents/100) }}" required></label>
-      <label>Categoria<select name="category_id">{% for category in categories if category.is_active or category.id == product.category_id %}<option value="{{ category.id }}" {% if category.id == product.category_id %}selected{% endif %}>{{ category.name }}{% if not category.is_active %} (arquivada){% endif %}</option>{% endfor %}</select></label>
+      <label>Categoria<select name="category_id">{% for category in categories %}<option value="{{ category.id }}" {% if category.id == product.category_id %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select></label>
       <label>Imagem<input name="image_url" type="url" value="{{ product.image_url }}"></label>
       <label class="wide">Descrição<input name="description" value="{{ product.description }}"></label>
       <label class="check"><input type="checkbox" name="is_active" value="yes" {% if product.is_active %}checked{% endif %}> Disponível no cardápio</label>
@@ -95,14 +62,9 @@
     {% if plan_features.get('addons') %}<form method="post" action="{{ url_for('restaurant.create_addon', product_id=product.id) }}" class="inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="name" placeholder="Adicional" required><input name="price" type="number" min="0" step="0.01" placeholder="Preço" required><button class="button secondary small">Adicionar adicional</button>
     </form><p class="muted">{% for addon in product.addons %}{{ addon.name }} (+{{ addon.price_cents|brl }}) <form method="post" class="inline" action="{{ url_for('restaurant.delete_addon', addon_id=addon.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">remover</button></form>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
-    {% if product.is_active %}<form method="post" action="{{ url_for('restaurant.delete_product', product_id=product.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">Arquivar produto</button></form>{% else %}<p class="muted">Produto arquivado. Marque “Disponível no cardápio” e salve para restaurá-lo; a categoria também precisa estar ativa.</p>{% endif %}
+    <form method="post" action="{{ url_for('restaurant.delete_product', product_id=product.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">Excluir produto</button></form>
   </details>
 {% else %}<p>Nenhum produto cadastrado.</p>{% endfor %}
-{% if products.pages > 1 %}<nav class="pagination" aria-label="Paginação de produtos">
-  {% if products.has_prev %}<a href="{{ url_for('restaurant.dashboard', products_page=products.prev_num) }}#produtos">Anterior</a>{% endif %}
-  <span>Página {{ products.page }} de {{ products.pages }}</span>
-  {% if products.has_next %}<a href="{{ url_for('restaurant.dashboard', products_page=products.next_num) }}#produtos">Próxima</a>{% endif %}
-</nav>{% endif %}
 </section>
 <section class="panel appearance-panel" id="aparencia">
   <div class="page-heading">
@@ -183,8 +145,8 @@
           <div class="preview-menu-content">
             <div class="preview-category"><strong>{{ categories[0].name if categories else 'Cardápio' }}</strong><span>Ver tudo</span></div>
             <article class="preview-product">
-              {% if products.items and products.items[0].image_url %}<img id="preview-product-image" src="{{ products.items[0].image_url }}" alt="" loading="lazy">{% else %}<div class="preview-product-art" aria-hidden="true"></div>{% endif %}
-              <div><strong id="preview-product-title">{{ products.items[0].name if products.items else 'Seus produtos' }}</strong><p>{{ products.items[0].description if products.items else 'A apresentação dos seus produtos aparecerá aqui.' }}</p><div class="preview-product-bottom"><b id="preview-price">{{ products.items[0].price_cents|brl if products.items else 'Preço' }}</b><button id="preview-button" type="button">+</button></div></div>
+              {% if products and products[0].image_url %}<img id="preview-product-image" src="{{ products[0].image_url }}" alt="" loading="lazy">{% else %}<div class="preview-product-art" aria-hidden="true"></div>{% endif %}
+              <div><strong id="preview-product-title">{{ products[0].name if products else 'Seus produtos' }}</strong><p>{{ products[0].description if products else 'A apresentação dos seus produtos aparecerá aqui.' }}</p><div class="preview-product-bottom"><b id="preview-price">{{ products[0].price_cents|brl if products else 'Preço' }}</b><button id="preview-button" type="button">+</button></div></div>
             </article>
           </div>
           <div class="preview-cart">Ver carrinho <span>0</span></div>
@@ -209,16 +171,8 @@
   <h2>Pedidos ativos</h2>
   {% for order in active_orders %}
   <article class="record">
-    <div class="record-head"><div><h3>Pedido #{{ order.id }} &middot; {{ order.status }}</h3><p class="muted">{{ order.created_at|local_datetime }} &middot; {{ order.customer_name }} &middot; {{ order.customer_phone }}</p></div><strong>{% if order.delivery_fee_status == 'pending' %}Total parcial: {{ (order.subtotal_cents - order.discount_cents)|brl }}{% else %}{{ order.total_cents|brl }}{% endif %}</strong></div>
-    <p>{{ 'Entrega' if order.fulfillment == 'delivery' else 'Retirada' }}{% if order.address %} &middot; {{ order.address }}{% endif %}{% if order.delivery_city %} &middot; {{ order.delivery_city }}/{{ order.delivery_state }}{% endif %} &middot; {{ order.payment_method }}</p>
-    {% if order.delivery_fee_status == 'pending' %}
-    <div class="notice info">A taxa de entrega e o total final ainda precisam ser confirmados.</div>
-    <form method="post" action="{{ url_for('restaurant.confirm_order_delivery_fee', order_id=order.id) }}" class="inline-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <label>Taxa confirmada (R$)<input name="delivery_fee" type="number" min="0" step="0.01" required></label>
-      <button class="button small" type="submit">Confirmar taxa</button>
-    </form>
-    {% endif %}
+    <div class="record-head"><div><h3>Pedido #{{ order.id }} &middot; {{ order.status }}</h3><p class="muted">{{ order.created_at|local_datetime }} &middot; {{ order.customer_name }} &middot; {{ order.customer_phone }}</p></div><strong>{{ order.total_cents|brl }}</strong></div>
+    <p>{{ 'Entrega' if order.fulfillment == 'delivery' else 'Retirada' }}{% if order.address %} &middot; {{ order.address }}{% endif %} &middot; {{ order.payment_method }}</p>
     <ul>{% for item in order.items %}<li>{{ item.quantity }}&times; {{ item.product }} ({{ item.unit_price_cents|brl }} cada){% if item.addons %} &middot; Adicionais: {{ item.addons|join(', ') }}{% endif %}{% if item.note %} &middot; {{ item.note }}{% endif %}</li>{% endfor %}</ul>
     {% if order.notes %}<p>Observa&ccedil;&otilde;es: {{ order.notes }}</p>{% endif %}
     <form method="post" action="{{ url_for('restaurant.update_order_status', order_id=order.id) }}" class="form-grid">
@@ -228,28 +182,18 @@
     </form>
   </article>
   {% else %}<p class="muted">N&atilde;o h&aacute; pedidos ativos.</p>{% endfor %}
-  {% if active_orders.pages > 1 %}<nav class="pagination" aria-label="Paginação de pedidos ativos">
-    {% if active_orders.has_prev %}<a href="{{ url_for('restaurant.dashboard', active_page=active_orders.prev_num) }}#pedidos">Anterior</a>{% endif %}
-    <span>Página {{ active_orders.page }} de {{ active_orders.pages }}</span>
-    {% if active_orders.has_next %}<a href="{{ url_for('restaurant.dashboard', active_page=active_orders.next_num) }}#pedidos">Próxima</a>{% endif %}
-  </nav>{% endif %}
 </section>
 <section class="panel" id="historico-pedidos">
   <h2>Hist&oacute;rico de pedidos conclu&iacute;dos</h2>
   {% for order in completed_orders %}
   <details class="record order-history">
-    <summary>Pedido #{{ order.id }} &middot; {{ order.created_at|local_datetime }} &middot; {{ order.customer_name }} &middot; {% if order.delivery_fee_status == 'pending' %}taxa pendente{% else %}{{ order.total_cents|brl }}{% endif %}</summary>
+    <summary>Pedido #{{ order.id }} &middot; {{ order.created_at|local_datetime }} &middot; {{ order.customer_name }} &middot; {{ order.total_cents|brl }}</summary>
     <p>Status: {{ order.status }} &middot; {{ order.customer_phone }}</p>
     <p>{{ 'Entrega' if order.fulfillment == 'delivery' else 'Retirada' }}{% if order.address %} &middot; {{ order.address }}{% endif %} &middot; {{ order.payment_method }}</p>
     <ul>{% for item in order.items %}<li>{{ item.quantity }}&times; {{ item.product }} ({{ item.unit_price_cents|brl }} cada){% if item.addons %} &middot; Adicionais: {{ item.addons|join(', ') }}{% endif %}{% if item.note %} &middot; {{ item.note }}{% endif %}</li>{% endfor %}</ul>
     {% if order.notes %}<p>Observa&ccedil;&otilde;es: {{ order.notes }}</p>{% endif %}
   </details>
   {% else %}<p class="muted">Nenhum pedido conclu&iacute;do ainda.</p>{% endfor %}
-  {% if completed_orders.pages > 1 %}<nav class="pagination" aria-label="Paginação do histórico de pedidos">
-    {% if completed_orders.has_prev %}<a href="{{ url_for('restaurant.dashboard', completed_page=completed_orders.prev_num) }}#historico-pedidos">Anterior</a>{% endif %}
-    <span>Página {{ completed_orders.page }} de {{ completed_orders.pages }}</span>
-    {% if completed_orders.has_next %}<a href="{{ url_for('restaurant.dashboard', completed_page=completed_orders.next_num) }}#historico-pedidos">Próxima</a>{% endif %}
-  </nav>{% endif %}
 </section>
 <section class="panel"><h2>Relatórios</h2>{% if plan_features.get('basic_reports') %}<a class="button secondary" href="{{ url_for('restaurant.reports') }}">Abrir relatórios</a>{% else %}<a class="button secondary" href="{{ url_for('billing.plans') }}">Ver plano Profissional para habilitar relatórios</a>{% endif %}</section>
 <section class="panel"><h2>Assinatura</h2><a class="button secondary" href="{{ url_for('billing.plans') }}">Gerenciar plano</a></section>

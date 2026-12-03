@@ -5,15 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <title>{% block title %}Cardápios{% endblock %} · Cardápios</title>
-  <script>
-    try {
-      const savedTheme = localStorage.getItem("cardapios-app-theme");
-      document.documentElement.dataset.appTheme = savedTheme === "dark" ? "dark" : "light";
-    } catch (error) {
-      document.documentElement.dataset.appTheme = "light";
-      console.warn("Não foi possível carregar a preferência de tema.", error);
-    }
-  </script>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   {% block head %}{% endblock %}
 </head>
@@ -21,9 +12,6 @@
   <header class="topbar">
     <a class="brand" href="{{ url_for('menu.home') if request.endpoint == 'menu.public_menu' else url_for('auth.login') }}">Cardápios</a>
     <nav>
-      {% if request.endpoint != 'menu.public_menu' %}
-        <a href="{{ url_for('menu.presentation') }}">Como funciona</a>
-      {% endif %}
       {% if current_user.is_authenticated %}
         {% if current_user.is_superadmin %}
           <a href="{{ url_for('admin.dashboard') }}">Administração</a>
@@ -42,12 +30,6 @@
           <a href="{{ url_for('auth.login') }}">Entrar</a>
         {% endif %}
       {% endif %}
-      {% if request.endpoint != 'menu.public_menu' %}
-        <button class="app-theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Ativar modo escuro" title="Ativar modo escuro">
-          <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"></path></svg>
-          <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 15.4A8.5 8.5 0 0 1 8.6 3.8 8.5 8.5 0 1 0 20.2 15.4Z"></path></svg>
-        </button>
-      {% endif %}
     </nav>
   </header>
   <main class="container">
@@ -59,7 +41,6 @@
     {% block content %}{% endblock %}
   </main>
   <footer class="footer">Cardápios digitais para restaurantes independentes.</footer>
-  <script src="{{ url_for('static', filename='app-theme.js') }}" defer></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>
