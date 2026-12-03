@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timezone
 
 from flask_login import UserMixin
-from sqlalchemy import Index, text
+from sqlalchemy import CheckConstraint, Index, text
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .extensions import db, login_manager
@@ -97,6 +97,54 @@ class Restaurant(db.Model):
     payments = db.relationship("Payment", back_populates="restaurant", cascade="all, delete-orphan")
     orders = db.relationship("Order", back_populates="restaurant", cascade="all, delete-orphan")
     coupons = db.relationship("Coupon", back_populates="restaurant", cascade="all, delete-orphan")
+    delivery_cities = db.relationship(
+        "DeliveryCity", back_populates="restaurant", cascade="all, delete-orphan",
+    )
+
+
+class DeliveryCity(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    restaurant_id = db.Column(
+        db.Integer, db.ForeignKey("restaurant.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    name = db.Column(db.String(100), nullable=False)
+    default_fee_cents = db.Column(db.Integer, nullable=False)
+    restaurant = db.relationship("Restaurant", back_populates="delivery_cities")
+    neighborhoods = db.relationship(
+        "DeliveryNeighborhood", back_populates="city",
+        cascade="all, delete-orphan", order_by="DeliveryNeighborhood.name",
+    )
+    __table_args__ = (
+        db.UniqueConstraint(
+            "restaurant_id", "name", name="uq_delivery_city_restaurant_name",
+        ),
+        CheckConstraint("length(trim(name)) > 0", name="ck_delivery_city_name_nonblank"),
+        CheckConstraint(
+            "default_fee_cents >= 0", name="ck_delivery_city_default_fee_nonnegative",
+        ),
+    )
+
+
+class DeliveryNeighborhood(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    city_id = db.Column(
+        db.Integer, db.ForeignKey("delivery_city.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    name = db.Column(db.String(100), nullable=False)
+    fee_cents = db.Column(db.Integer, nullable=True)
+    city = db.relationship("DeliveryCity", back_populates="neighborhoods")
+    __table_args__ = (
+        db.UniqueConstraint("city_id", "name", name="uq_delivery_neighborhood_city_name"),
+        CheckConstraint(
+            "length(trim(name)) > 0", name="ck_delivery_neighborhood_name_nonblank",
+        ),
+        CheckConstraint(
+            "fee_cents IS NULL OR fee_cents >= 0",
+            name="ck_delivery_neighborhood_fee_nonnegative",
+        ),
+    )
 
 
 class Category(db.Model):
@@ -213,6 +261,8 @@ class Order(db.Model):
     address = db.Column(db.String(250), nullable=False, default="")
     payment_method = db.Column(db.String(30), nullable=False)
     notes = db.Column(db.String(500), nullable=False, default="")
+    delivery_city = db.Column(db.String(100), nullable=True)
+    delivery_neighborhood = db.Column(db.String(100), nullable=True)
     items_json = db.Column(db.Text, nullable=False)
     subtotal_cents = db.Column(db.Integer, nullable=False)
     delivery_fee_cents = db.Column(db.Integer, nullable=False, default=0)

@@ -7,7 +7,16 @@ from urllib.parse import quote
 from flask import Blueprint, abort, jsonify, render_template, request
 
 from .extensions import db
-from .models import Category, Coupon, Order, Product, ProductAddon, Restaurant
+from .models import (
+    Category,
+    Coupon,
+    DeliveryCity,
+    DeliveryNeighborhood,
+    Order,
+    Product,
+    ProductAddon,
+    Restaurant,
+)
 from .models import Plan
 from .permissions import can_access_menu, has_feature
 from .themes import normalize_theme
@@ -46,8 +55,31 @@ def public_menu(slug):
             or (product.available_until and _as_utc(product.available_until) <= now)
         )]
     theme = normalize_theme(json.loads(restaurant.theme_json or "{}"))
+    delivery_cities = (
+        DeliveryCity.query.filter_by(restaurant_id=restaurant.id).order_by(
+            DeliveryCity.name,
+        ).all()
+        if has_feature(restaurant, "delivery") else []
+    )
     return render_template("menu.html", restaurant=restaurant, categories=categories,
-                           products=products, theme=theme, has_feature=has_feature)
+                           products=products, theme=theme,
+                           delivery_cities=delivery_cities, has_feature=has_feature)
+
+
+@bp.get("/api/restaurantes/<slug>/cidades/<int:city_id>/bairros")
+def delivery_neighborhoods(slug, city_id):
+    restaurant = Restaurant.query.filter_by(slug=slug).first_or_404()
+    if not can_access_menu(restaurant) or not has_feature(restaurant, "delivery"):
+        return jsonify(error="Cardápio não disponível."), 404
+    city = DeliveryCity.query.filter_by(
+        id=city_id, restaurant_id=restaurant.id,
+    ).first()
+    if not city:
+        return jsonify(error="Entrega não disponível para esta cidade."), 404
+    return jsonify(neighborhoods=[
+        {"id": neighborhood.id, "name": neighborhood.name}
+        for neighborhood in city.neighborhoods
+    ])
 
 
 @bp.post("/api/restaurantes/<slug>/pedidos")
@@ -55,7 +87,9 @@ def create_order(slug):
     restaurant = Restaurant.query.filter_by(slug=slug).first_or_404()
     if not can_access_menu(restaurant):
         abort(404)
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(error="Dados do pedido inválidos."), 400
     try:
         idempotency_key = str(uuid.UUID(str(payload.get("idempotency_key", ""))))
     except (ValueError, TypeError, AttributeError):
@@ -91,6 +125,8 @@ def create_order(slug):
         restaurant_id=restaurant.id, customer_name=customer, customer_phone=phone,
         idempotency_key=idempotency_key,
         fulfillment=fulfillment, address=address, payment_method=payment_method,
+        delivery_city=price_quote["delivery_city"],
+        delivery_neighborhood=price_quote["delivery_neighborhood"],
         notes=notes, items_json=json.dumps(item_snapshots, ensure_ascii=False),
         subtotal_cents=subtotal, delivery_fee_cents=delivery_fee,
         discount_cents=discount, total_cents=total,
@@ -129,6 +165,10 @@ def _order_response(order, restaurant):
         f"Olá! Novo pedido #{order.id}\n\n" + "\n".join(lines_text)
         + f"\n\nCliente: {customer}\nTelefone: {phone}"
         + (f"\nEndereço: {address}" if fulfillment == "delivery" else "\nRetirada no estabelecimento")
+        + (
+            f"\nBairro: {order.delivery_neighborhood} · {order.delivery_city}"
+            if order.delivery_neighborhood and order.delivery_city else ""
+        )
         + f"\nPagamento: {payment_method}"
         + (f"\nObservações: {notes}" if notes else "")
         + f"\nSubtotal: R$ {_format_money(subtotal)}"
@@ -145,7 +185,10 @@ def quote_order(slug):
     restaurant = Restaurant.query.filter_by(slug=slug).first_or_404()
     if not can_access_menu(restaurant):
         abort(404)
-    price_quote, error = _calculate_quote(restaurant, request.get_json(silent=True) or {})
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(error="Dados do pedido inválidos."), 400
+    price_quote, error = _calculate_quote(restaurant, payload)
     if error:
         return jsonify(error=error[0]), error[1]
     return jsonify({key: value for key, value in price_quote.items() if key != "items"})
@@ -160,6 +203,31 @@ def _calculate_quote(restaurant, payload):
         return None, ("Retirada não está disponível neste plano.", 403)
     if len(lines) > 50:
         return None, ("O pedido excede o limite de itens.", 400)
+    delivery_city = None
+    delivery_neighborhood = None
+    delivery_fee = 0
+    if fulfillment == "delivery" and has_feature(restaurant, "delivery"):
+        city_id = _positive_id(payload.get("delivery_city_id"))
+        if city_id is None:
+            return None, ("Selecione uma cidade com entrega disponível.", 400)
+        delivery_city = DeliveryCity.query.filter_by(
+            id=city_id, restaurant_id=restaurant.id,
+        ).first()
+        if not delivery_city:
+            return None, ("Entrega não disponível para a cidade selecionada.", 400)
+        neighborhood_id = _positive_id(payload.get("delivery_neighborhood_id"))
+        if neighborhood_id is None:
+            return None, ("Selecione um bairro válido.", 400)
+        delivery_neighborhood = DeliveryNeighborhood.query.filter_by(
+            id=neighborhood_id, city_id=delivery_city.id,
+        ).first()
+        if not delivery_neighborhood:
+            return None, ("Bairro inválido para a cidade selecionada.", 400)
+        delivery_fee = (
+            delivery_neighborhood.fee_cents
+            if delivery_neighborhood.fee_cents is not None
+            else delivery_city.default_fee_cents
+        )
     item_snapshots = []
     subtotal = 0
     for line in lines:
@@ -223,17 +291,32 @@ def _calculate_quote(restaurant, payload):
         if not coupon or (coupon.expires_at and _as_utc(coupon.expires_at) <= datetime.now(timezone.utc)):
             return None, ("Cupom inválido ou expirado.", 400)
         discount = subtotal * coupon.discount_percent // 100
-    delivery_fee = (
-        restaurant.delivery_fee_cents
-        if fulfillment == "delivery" and has_feature(restaurant, "delivery") else 0
-    )
+    total = max(0, subtotal - discount + delivery_fee)
+    if total > 2_147_483_647:
+        return None, ("O valor do pedido excede o limite permitido.", 400)
     return {
         "items": item_snapshots,
         "subtotal_cents": subtotal,
         "discount_cents": discount,
         "delivery_fee_cents": delivery_fee,
-        "total_cents": max(0, subtotal - discount + delivery_fee),
+        "total_cents": total,
+        "delivery_city": delivery_city.name if delivery_city else None,
+        "delivery_neighborhood": (
+            delivery_neighborhood.name if delivery_neighborhood else None
+        ),
     }, None
+
+
+def _positive_id(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return None
+    return parsed if 0 < parsed <= 2_147_483_647 else None
 
 
 def _as_utc(value):

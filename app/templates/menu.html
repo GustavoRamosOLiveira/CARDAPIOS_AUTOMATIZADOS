@@ -46,11 +46,18 @@
   <h2>Seu pedido</h2><div id="cart-items"></div>
   <p id="cart-empty" class="muted">Seu carrinho está vazio.</p>
   <button id="refresh-quote" class="button secondary small" type="button">Atualizar total no servidor</button>
+  <p id="delivery-fee-line" class="muted">{% if has_feature(restaurant, 'delivery') %}Selecione cidade e bairro para calcular a entrega.{% else %}Entrega: R$ 0,00{% endif %}</p>
   <p class="cart-total-line">Total: <strong id="checkout-total">R$ 0,00</strong></p>
   <form id="checkout-form" class="stack">
     <label>Seu nome<input name="customer_name" maxlength="120" required></label>
     <label>Telefone com DDD<input name="customer_phone" type="tel" required></label>
     <label>Receber pedido<select name="fulfillment" id="fulfillment"><option value="delivery">Entrega</option>{% if has_feature(restaurant, 'pickup') %}<option value="pickup">Retirada</option>{% endif %}</select></label>
+    {% if has_feature(restaurant, 'delivery') %}
+    <div id="delivery-location-fields" class="form-grid">
+      <label>Cidade<select id="delivery-city" name="delivery_city_id" required><option value="">Selecione uma cidade</option>{% for city in delivery_cities %}<option value="{{ city.id }}">{{ city.name }}</option>{% endfor %}</select></label>
+      <label>Bairro<select id="delivery-neighborhood" name="delivery_neighborhood_id" required disabled><option value="">Selecione primeiro a cidade</option></select></label>
+    </div>
+    {% endif %}
     <label id="address-field">Endereço de entrega<input name="address" maxlength="250"></label>
     <label>Forma de pagamento<select name="payment_method" required><option value="Pix">Pix</option><option value="Dinheiro">Dinheiro</option><option value="Cartão de crédito">Cartão de crédito</option><option value="Cartão de débito">Cartão de débito</option></select></label>
     {% if has_feature(restaurant, 'coupons') %}<label>Cupom de desconto<input name="coupon_code" maxlength="40"></label>{% endif %}
@@ -66,7 +73,7 @@
 <script>
 window.menuConfig = {
   restaurantSlug: {{ restaurant.slug|tojson }},
-  deliveryFee: {{ restaurant.delivery_fee_cents if has_feature(restaurant, 'delivery') else 0 }},
+  deliveryRatesEnabled: {{ has_feature(restaurant, 'delivery')|tojson }},
   products: {{ products|map(attribute='id')|list|tojson }},
   csrfToken: {{ csrf_token()|tojson }}
 };

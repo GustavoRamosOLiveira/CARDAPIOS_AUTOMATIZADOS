@@ -34,6 +34,8 @@ from app.models import (
     MIN_PASSWORD_LENGTH,
     AuditLog,
     Category,
+    DeliveryCity,
+    DeliveryNeighborhood,
     Payment,
     Plan,
     Product,
@@ -181,7 +183,17 @@ class PlatformTestCase(unittest.TestCase):
             restaurant_id=self.restaurant.id, category_id=self.category.id,
             name="Hambúrguer", price_cents=2590,
         )
-        db.session.add(self.product)
+        self.delivery_city = DeliveryCity(
+            restaurant_id=self.restaurant.id,
+            name="Campinas",
+            default_fee_cents=1000,
+        )
+        db.session.add_all([self.product, self.delivery_city])
+        db.session.flush()
+        self.delivery_neighborhood = DeliveryNeighborhood(
+            city_id=self.delivery_city.id, name="Centro",
+        )
+        db.session.add(self.delivery_neighborhood)
         self.admin = User(email="admin@example.test", password="Correct-Horse-Battery-1", role="superadmin")
         self.manager = User(
             email="manager@example.test", password="Correct-Horse-Battery-2",
@@ -199,6 +211,12 @@ class PlatformTestCase(unittest.TestCase):
 
     def login(self, email, password):
         return self.client.post("/entrar", data={"email": email, "password": password})
+
+    def delivery_location(self):
+        return {
+            "delivery_city_id": self.delivery_city.id,
+            "delivery_neighborhood_id": self.delivery_neighborhood.id,
+        }
 
     def create_partner(self, slug, plan, courtesy=False):
         if not self.client.get_cookie("session"):
@@ -865,6 +883,7 @@ class PlatformTestCase(unittest.TestCase):
             "customer_name": "Cliente",
             "customer_phone": "11987654321",
             "fulfillment": "delivery",
+            **self.delivery_location(),
             "address": "Rua Um, 10",
             "payment_method": "Pix",
             "items": [{"product_id": self.product.id, "quantity": 2, "unit_price": 1}],
@@ -872,7 +891,10 @@ class PlatformTestCase(unittest.TestCase):
         response = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/pedidos", json=payload)
         self.assertEqual(response.status_code, 200)
         order = self.restaurant.orders[0]
-        self.assertEqual(order.total_cents, 5180)
+        self.assertEqual(order.delivery_fee_cents, 1000)
+        self.assertEqual(order.total_cents, 6180)
+        self.assertEqual(order.delivery_city, "Campinas")
+        self.assertEqual(order.delivery_neighborhood, "Centro")
         self.assertEqual(order.status, "Aguardando confirmação")
         self.assertEqual(order.customer_name, "Cliente")
         self.assertEqual(order.customer_phone, "11987654321")
@@ -883,7 +905,7 @@ class PlatformTestCase(unittest.TestCase):
         self.assertIn("Cliente: Cliente", message)
         self.assertIn(f"2x {self.product.name}", message)
         self.assertIn("R$ 25,90", message)
-        self.assertIn("Total: R$ 51,80", message)
+        self.assertIn("Total: R$ 61,80", message)
         duplicate = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/pedidos", json=payload)
         self.assertEqual(duplicate.status_code, 200)
         self.assertEqual(duplicate.get_json()["order_id"], order.id)
@@ -943,10 +965,281 @@ class PlatformTestCase(unittest.TestCase):
     def test_quote_returns_server_calculated_total(self):
         response = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
             "fulfillment": "delivery",
+            **self.delivery_location(),
             "items": [{"product_id": self.product.id, "quantity": 2, "unit_price": 1}],
         })
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json()["total_cents"], 5180)
+        self.assertEqual(response.get_json()["delivery_fee_cents"], 1000)
+        self.assertEqual(response.get_json()["total_cents"], 6180)
+
+    def test_public_checkout_lists_city_then_tenant_neighborhoods(self):
+        response = self.client.get(f"/{self.restaurant.slug}")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'id="delivery-city"', response.data)
+        self.assertIn(f'value="{self.delivery_city.id}">Campinas'.encode(), response.data)
+        self.assertIn(b'id="delivery-neighborhood"', response.data)
+
+    def test_app_and_published_menu_assets_stay_in_sync(self):
+        root = Path(__file__).parents[1]
+        for filename in ("menu.js", "style.css"):
+            with self.subTest(filename=filename):
+                app_asset = (root / "app" / "static" / filename).read_bytes()
+                published_asset = (root / "public" / "static" / filename).read_bytes()
+                self.assertEqual(app_asset, published_asset)
+
+    def test_delivery_rate_management_supports_city_and_neighborhood_crud(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        page = self.client.get("/painel/")
+        self.assertIn(b"Taxas de Entrega", page.data)
+        self.assertIn(b"Campinas", page.data)
+
+        response = self.client.post("/painel/taxas-entrega/cidades", data={
+            "name": "Sumaré", "default_fee": "10.00",
+        })
+        self.assertEqual(response.status_code, 302)
+        city = DeliveryCity.query.filter_by(
+            restaurant_id=self.restaurant.id, name="Sumaré",
+        ).one()
+        self.assertEqual(city.default_fee_cents, 1000)
+
+        response = self.client.post(
+            f"/painel/taxas-entrega/cidades/{city.id}/bairros",
+            data={"name": "Matão", "fee": ""},
+        )
+        self.assertEqual(response.status_code, 302)
+        neighborhood = DeliveryNeighborhood.query.filter_by(
+            city_id=city.id, name="Matão",
+        ).one()
+        self.assertIsNone(neighborhood.fee_cents)
+
+        response = self.client.post(
+            f"/painel/taxas-entrega/bairros/{neighborhood.id}",
+            data={"name": "Matão", "fee": "8.00"},
+        )
+        self.assertEqual(response.status_code, 302)
+        db.session.refresh(neighborhood)
+        self.assertEqual(neighborhood.fee_cents, 800)
+
+        response = self.client.post(
+            f"/painel/taxas-entrega/cidades/{city.id}",
+            data={"name": "Sumaré", "default_fee": "12.50"},
+        )
+        self.assertEqual(response.status_code, 302)
+        db.session.refresh(city)
+        self.assertEqual(city.default_fee_cents, 1250)
+
+        response = self.client.post(
+            f"/painel/taxas-entrega/bairros/{neighborhood.id}/excluir",
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(db.session.get(DeliveryNeighborhood, neighborhood.id))
+
+        cascaded_neighborhood = DeliveryNeighborhood(
+            city_id=city.id, name="Nova Veneza",
+        )
+        db.session.add(cascaded_neighborhood)
+        db.session.commit()
+        cascaded_neighborhood_id = cascaded_neighborhood.id
+        response = self.client.post(
+            f"/painel/taxas-entrega/cidades/{city.id}/excluir",
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(db.session.get(DeliveryCity, city.id))
+        self.assertIsNone(db.session.get(
+            DeliveryNeighborhood, cascaded_neighborhood_id,
+        ))
+
+    def test_delivery_rates_remain_unavailable_on_basic_plan(self):
+        basic_restaurant = Restaurant(
+            name="Restaurante Básico", slug="restaurante-basico",
+            plan_id=self.basic.id, access_override="free",
+        )
+        db.session.add(basic_restaurant)
+        db.session.flush()
+        basic_manager = User(
+            email="basic-manager@example.test",
+            password="Correct-Horse-Battery-3",
+            role="restaurant",
+            restaurant_id=basic_restaurant.id,
+        )
+        db.session.add(basic_manager)
+        db.session.commit()
+
+        self.login("basic-manager@example.test", "Correct-Horse-Battery-3")
+        dashboard = self.client.get("/painel/")
+        self.assertNotIn(b"Taxas de Entrega", dashboard.data)
+        response = self.client.post("/painel/taxas-entrega/cidades", data={
+            "name": "Campinas", "default_fee": "10.00",
+        })
+        self.assertEqual(response.status_code, 403)
+
+    def test_delivery_rate_management_rejects_negative_or_invalid_fees(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        city_count = DeliveryCity.query.filter_by(
+            restaurant_id=self.restaurant.id,
+        ).count()
+        response = self.client.post("/painel/taxas-entrega/cidades", data={
+            "name": "Cidade inválida", "default_fee": "-0.01",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            DeliveryCity.query.filter_by(restaurant_id=self.restaurant.id).count(),
+            city_count,
+        )
+
+        response = self.client.post("/painel/taxas-entrega/cidades", data={
+            "name": "Outra cidade inválida", "default_fee": "NaN",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            DeliveryCity.query.filter_by(restaurant_id=self.restaurant.id).count(),
+            city_count,
+        )
+
+        response = self.client.post(
+            f"/painel/taxas-entrega/cidades/{self.delivery_city.id}/bairros",
+            data={"name": "Bairro inválido", "fee": "-1"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(DeliveryNeighborhood.query.filter_by(
+            city_id=self.delivery_city.id, name="Bairro inválido",
+        ).first())
+
+    def test_delivery_rates_and_neighborhood_endpoint_are_tenant_scoped(self):
+        other = Restaurant(
+            name="Outro", slug="outro", plan_id=self.basic.id, access_override="free",
+        )
+        db.session.add(other)
+        db.session.flush()
+        other_city = DeliveryCity(
+            restaurant_id=other.id, name="Cidade privada", default_fee_cents=900,
+        )
+        db.session.add(other_city)
+        db.session.flush()
+        other_neighborhood = DeliveryNeighborhood(
+            city_id=other_city.id, name="Bairro privado", fee_cents=700,
+        )
+        db.session.add(other_neighborhood)
+        db.session.commit()
+
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        page = self.client.get("/painel/")
+        self.assertNotIn(b"Cidade privada", page.data)
+        own_list = self.client.get(
+            f"/api/restaurantes/{self.restaurant.slug}/cidades/{self.delivery_city.id}/bairros",
+        )
+        self.assertEqual(own_list.status_code, 200)
+        self.assertEqual(
+            own_list.get_json()["neighborhoods"],
+            [{"id": self.delivery_neighborhood.id, "name": "Centro"}],
+        )
+        foreign_list = self.client.get(
+            f"/api/restaurantes/{self.restaurant.slug}/cidades/{other_city.id}/bairros",
+        )
+        self.assertEqual(foreign_list.status_code, 404)
+
+        update = self.client.post(
+            f"/painel/taxas-entrega/cidades/{other_city.id}",
+            data={"name": "Alterada", "default_fee": "0.00"},
+        )
+        delete = self.client.post(
+            f"/painel/taxas-entrega/bairros/{other_neighborhood.id}/excluir",
+        )
+        self.assertEqual(update.status_code, 404)
+        self.assertEqual(delete.status_code, 404)
+        db.session.refresh(other_city)
+        self.assertEqual(other_city.name, "Cidade privada")
+        self.assertIsNotNone(db.session.get(DeliveryNeighborhood, other_neighborhood.id))
+
+    def test_delivery_quote_rejects_unregistered_cities_and_invalid_neighborhoods(self):
+        payload = {
+            "fulfillment": "delivery",
+            **self.delivery_location(),
+            "items": [{"product_id": self.product.id, "quantity": 1}],
+        }
+        payload["delivery_city_id"] = 99999
+        response = self.client.post(
+            f"/api/restaurantes/{self.restaurant.slug}/cotacao", json=payload,
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("não disponível", response.get_json()["error"])
+
+        payload["delivery_city_id"] = self.delivery_city.id
+        payload["delivery_neighborhood_id"] = "not-a-number"
+        response = self.client.post(
+            f"/api/restaurantes/{self.restaurant.slug}/cotacao", json=payload,
+        )
+        self.assertEqual(response.status_code, 400)
+
+        payload["delivery_city_id"] = float("inf")
+        payload["delivery_neighborhood_id"] = self.delivery_neighborhood.id
+        response = self.client.post(
+            f"/api/restaurantes/{self.restaurant.slug}/cotacao", json=payload,
+        )
+        self.assertEqual(response.status_code, 400)
+
+        other_city = DeliveryCity(
+            restaurant_id=self.restaurant.id, name="Outra cidade", default_fee_cents=500,
+        )
+        db.session.add(other_city)
+        db.session.flush()
+        other_neighborhood = DeliveryNeighborhood(
+            city_id=other_city.id, name="Outro bairro",
+        )
+        db.session.add(other_neighborhood)
+        db.session.commit()
+        payload["delivery_city_id"] = self.delivery_city.id
+        payload["delivery_neighborhood_id"] = other_neighborhood.id
+        response = self.client.post(
+            f"/api/restaurantes/{self.restaurant.slug}/cotacao", json=payload,
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_delivery_endpoints_reject_non_object_payloads(self):
+        response = self.client.post(
+            f"/api/restaurantes/{self.restaurant.slug}/cotacao", json=[],
+        )
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post(
+            f"/api/restaurantes/{self.restaurant.slug}/pedidos", json=[],
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_delivery_fee_is_server_calculated_and_order_keeps_historical_snapshot(self):
+        self.delivery_neighborhood.fee_cents = 500
+        db.session.commit()
+        payload = {
+            "idempotency_key": "1968f602-342c-41e4-90ea-4246cdb5a812",
+            "customer_name": "Cliente",
+            "customer_phone": "11987654321",
+            "fulfillment": "delivery",
+            **self.delivery_location(),
+            "address": "Rua Um, 10",
+            "payment_method": "Pix",
+            "delivery_fee_cents": 1,
+            "total_cents": 1,
+            "items": [{"product_id": self.product.id, "quantity": 2}],
+        }
+        response = self.client.post(
+            f"/api/restaurantes/{self.restaurant.slug}/pedidos", json=payload,
+        )
+        self.assertEqual(response.status_code, 200)
+        order = self.restaurant.orders[0]
+        self.assertEqual(order.delivery_fee_cents, 500)
+        self.assertEqual(order.total_cents, 5680)
+        self.assertEqual(order.delivery_city, "Campinas")
+        self.assertEqual(order.delivery_neighborhood, "Centro")
+
+        self.delivery_neighborhood.fee_cents = 1200
+        self.delivery_city.default_fee_cents = 1500
+        db.session.commit()
+        db.session.delete(self.delivery_city)
+        db.session.commit()
+        db.session.refresh(order)
+        self.assertEqual(order.delivery_fee_cents, 500)
+        self.assertEqual(order.total_cents, 5680)
+        self.assertEqual(order.delivery_city, "Campinas")
+        self.assertEqual(order.delivery_neighborhood, "Centro")
 
     def test_order_rejects_products_from_another_restaurant(self):
         other = Restaurant(name="Outro", slug="outro", plan_id=self.basic.id, access_override="free")
@@ -960,7 +1253,8 @@ class PlatformTestCase(unittest.TestCase):
         db.session.commit()
         response = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/pedidos", json={
             "customer_name": "Cliente", "customer_phone": "11987654321",
-            "fulfillment": "delivery", "address": "Rua Um", "payment_method": "Pix",
+            "fulfillment": "delivery", **self.delivery_location(),
+            "address": "Rua Um", "payment_method": "Pix",
             "items": [{"product_id": product.id, "quantity": 1}],
         })
         self.assertEqual(response.status_code, 400)

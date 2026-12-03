@@ -7,14 +7,16 @@ Aplicação Flask multiempresa para gestão de cardápios e pedidos de restauran
 - `app/models.py`: modelos SQLAlchemy para usuários, restaurantes, planos, catálogo, pedidos, assinaturas, pagamentos e auditoria.
 - `app/auth.py`: autenticação por sessão e senha com hash Werkzeug.
 - `app/admin.py`: painel global, parceiros, permissões manuais, planos, pagamentos e trilha de auditoria.
-- `app/restaurant.py`: catálogo, perfil, personalização, relatórios, cupons e QR Code.
-- `app/menu.py`: cardápio público e criação de pedidos. O servidor consulta novamente produtos, adicionais, descontos e valores.
+- `app/restaurant.py`: catálogo, perfil, taxas de entrega por cidade e bairro, personalização, relatórios, cupons e QR Code.
+- `app/menu.py`: cardápio público e criação de pedidos. O servidor consulta novamente produtos, adicionais, descontos, localização de entrega e valores.
 - `app/billing.py`: checkout recorrente Mercado Pago e webhooks autenticados por HMAC.
 - `app/templates` e `app/static`: interface responsiva em HTML, CSS e JavaScript.
 - SQLAlchemy usa SQLite por padrão e aceita PostgreSQL através de `DATABASE_URL`.
 - [Preparação para hospedagem na Vercel](DEPLOY_VERCEL.md): configuração de PostgreSQL, variáveis de ambiente, assets e limitações do OCR.
 
 No painel do restaurante, **Aparência do Cardápio** oferece seis temas prontos, modo claro/escuro e prévia móvel ao vivo. O Básico pode escolher temas; Profissional também edita as cores e o logotipo; Premium inclui banner, texto de destaque e estilo dos cards. As preferências ficam no `theme_json` de cada restaurante e são validadas no backend conforme o plano.
+
+Nos planos com entrega, a seção **Taxas de Entrega** permite configurar uma taxa padrão por cidade e taxas opcionais por bairro. O orçamento e o pedido consultam essas regras no servidor; a taxa, a cidade e o bairro aplicados são copiados para o pedido e não mudam quando a configuração é editada ou excluída. A migration `c6e2a1b9d407_delivery_city_neighborhood_rates.py` só cria tabelas e adiciona colunas nullable ao pedido. Revise a revisão atual e faça backup antes de aplicá-la em qualquer banco compartilhado ou de produção.
 
 O acesso manual do administrador (`free` ou `blocked`) tem precedência sobre pagamentos. No modo automático, um cardápio somente é liberado com assinatura autorizada **e** pagamento aprovado recebido e consultado no Mercado Pago; a aprovação deixa de valer após 35 dias sem nova renovação confirmada. No preparo de um banco novo, `seed-data` cria um restaurante fictício de demonstração e `configure-demo-restaurant` concede cortesia manual a ele; configure os dados do estabelecimento antes de uso real.
 

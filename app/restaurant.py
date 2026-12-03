@@ -12,6 +12,8 @@ from .models import (
     MAX_PRODUCT_NAME_LENGTH,
     Category,
     Coupon,
+    DeliveryCity,
+    DeliveryNeighborhood,
     Order,
     Product,
     ProductAddon,
@@ -143,6 +145,12 @@ def dashboard():
                            order_statuses=ORDER_STATUSES,
                            categories=Category.query.filter_by(restaurant_id=restaurant.id).all(),
                            products=Product.query.filter_by(restaurant_id=restaurant.id).all(),
+                           delivery_cities=(
+                               DeliveryCity.query.filter_by(
+                                   restaurant_id=restaurant.id,
+                               ).order_by(DeliveryCity.name).all()
+                               if has_feature(restaurant, "delivery") else []
+                           ),
                            theme=normalize_theme(json.loads(restaurant.theme_json or "{}")),
                            themes=THEMES,
                            trial_active=is_trial_active(restaurant),
@@ -178,15 +186,140 @@ def update_profile():
     restaurant.description = request.form.get("description", "").strip()[:500]
     restaurant.address = request.form.get("address", "").strip()[:250]
     restaurant.opening_hours = request.form.get("opening_hours", "").strip()[:500]
-    if has_feature(restaurant, "delivery"):
-        fee = _cents("delivery_fee")
-        if fee is None:
-            flash("Taxa de entrega inválida.", "error")
-            return redirect(url_for("restaurant.dashboard"))
-        restaurant.delivery_fee_cents = fee
     db.session.commit()
     flash("Informações atualizadas.", "success")
     return redirect(url_for("restaurant.dashboard"))
+
+
+def _delivery_rates_redirect():
+    return redirect(url_for("restaurant.dashboard") + "#taxas-entrega")
+
+
+@bp.post("/taxas-entrega/cidades")
+@require_feature("delivery")
+def create_delivery_city():
+    name = request.form.get("name", "").strip()
+    fee = _cents("default_fee")
+    if not name or len(name) > 100 or fee is None:
+        flash("Informe uma cidade e uma taxa padrão válida.", "error")
+        return _delivery_rates_redirect()
+    if DeliveryCity.query.filter_by(
+        restaurant_id=current_user.restaurant_id, name=name,
+    ).first():
+        flash("Essa cidade já está cadastrada.", "error")
+        return _delivery_rates_redirect()
+    db.session.add(DeliveryCity(
+        restaurant_id=current_user.restaurant_id,
+        name=name,
+        default_fee_cents=fee,
+    ))
+    db.session.commit()
+    flash("Cidade cadastrada.", "success")
+    return _delivery_rates_redirect()
+
+
+@bp.post("/taxas-entrega/cidades/<int:city_id>")
+@require_feature("delivery")
+def update_delivery_city(city_id):
+    city = DeliveryCity.query.filter_by(
+        id=city_id, restaurant_id=current_user.restaurant_id,
+    ).first_or_404()
+    name = request.form.get("name", "").strip()
+    fee = _cents("default_fee")
+    if not name or len(name) > 100 or fee is None:
+        flash("Informe uma cidade e uma taxa padrão válida.", "error")
+        return _delivery_rates_redirect()
+    duplicate = DeliveryCity.query.filter(
+        DeliveryCity.restaurant_id == current_user.restaurant_id,
+        DeliveryCity.name == name,
+        DeliveryCity.id != city.id,
+    ).first()
+    if duplicate:
+        flash("Essa cidade já está cadastrada.", "error")
+        return _delivery_rates_redirect()
+    city.name = name
+    city.default_fee_cents = fee
+    db.session.commit()
+    flash("Cidade atualizada.", "success")
+    return _delivery_rates_redirect()
+
+
+@bp.post("/taxas-entrega/cidades/<int:city_id>/excluir")
+@require_feature("delivery")
+def delete_delivery_city(city_id):
+    city = DeliveryCity.query.filter_by(
+        id=city_id, restaurant_id=current_user.restaurant_id,
+    ).first_or_404()
+    db.session.delete(city)
+    db.session.commit()
+    flash("Cidade e bairros excluídos.", "success")
+    return _delivery_rates_redirect()
+
+
+@bp.post("/taxas-entrega/cidades/<int:city_id>/bairros")
+@require_feature("delivery")
+def create_delivery_neighborhood(city_id):
+    city = DeliveryCity.query.filter_by(
+        id=city_id, restaurant_id=current_user.restaurant_id,
+    ).first_or_404()
+    name = request.form.get("name", "").strip()
+    fee_text = request.form.get("fee", "").strip()
+    fee = None if not fee_text else _cents("fee")
+    if not name or len(name) > 100 or (fee_text and fee is None):
+        flash("Informe um bairro e uma taxa válida ou deixe a taxa em branco.", "error")
+        return _delivery_rates_redirect()
+    if DeliveryNeighborhood.query.filter_by(city_id=city.id, name=name).first():
+        flash("Esse bairro já está cadastrado nesta cidade.", "error")
+        return _delivery_rates_redirect()
+    db.session.add(DeliveryNeighborhood(city_id=city.id, name=name, fee_cents=fee))
+    db.session.commit()
+    flash("Bairro cadastrado.", "success")
+    return _delivery_rates_redirect()
+
+
+@bp.post("/taxas-entrega/bairros/<int:neighborhood_id>")
+@require_feature("delivery")
+def update_delivery_neighborhood(neighborhood_id):
+    neighborhood = DeliveryNeighborhood.query.join(
+        DeliveryCity,
+    ).filter(
+        DeliveryNeighborhood.id == neighborhood_id,
+        DeliveryCity.restaurant_id == current_user.restaurant_id,
+    ).first_or_404()
+    name = request.form.get("name", "").strip()
+    fee_text = request.form.get("fee", "").strip()
+    fee = None if not fee_text else _cents("fee")
+    if not name or len(name) > 100 or (fee_text and fee is None):
+        flash("Informe um bairro e uma taxa válida ou deixe a taxa em branco.", "error")
+        return _delivery_rates_redirect()
+    duplicate = DeliveryNeighborhood.query.filter(
+        DeliveryNeighborhood.city_id == neighborhood.city_id,
+        DeliveryNeighborhood.name == name,
+        DeliveryNeighborhood.id != neighborhood.id,
+    ).first()
+    if duplicate:
+        flash("Esse bairro já está cadastrado nesta cidade.", "error")
+        return _delivery_rates_redirect()
+    neighborhood.name = name
+    neighborhood.fee_cents = fee
+    db.session.commit()
+    flash("Bairro atualizado.", "success")
+    return _delivery_rates_redirect()
+
+
+@bp.post("/taxas-entrega/bairros/<int:neighborhood_id>/excluir")
+@require_feature("delivery")
+def delete_delivery_neighborhood(neighborhood_id):
+    neighborhood = DeliveryNeighborhood.query.join(
+        DeliveryCity,
+    ).filter(
+        DeliveryNeighborhood.id == neighborhood_id,
+        DeliveryCity.restaurant_id == current_user.restaurant_id,
+    ).first_or_404()
+    db.session.delete(neighborhood)
+    db.session.commit()
+    flash("Bairro excluído.", "success")
+    return _delivery_rates_redirect()
 
 
 @bp.post("/categorias")

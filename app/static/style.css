@@ -220,6 +220,12 @@ code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .theme-preview[data-card-style="square"] .preview-product { border-radius: 4px; }
 .preview-caption { grid-column: 1 / -1; margin: 0; font-size: .8rem; text-align: center; }
 .row-control { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.delivery-city-create { margin: 16px 0; }
+.delivery-city-create label, .delivery-neighborhood-create label, .delivery-neighborhood > form:first-child label { flex: 1 1 180px; }
+.delivery-city { padding: 18px 0; }
+.delivery-neighborhood { display: flex; align-items: end; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.delivery-neighborhood > form:first-child { flex: 1; }
+.delivery-delete-form { margin-top: 10px; }
 @media (max-width: 700px) {
   .topbar { align-items: flex-start; }
   .topbar nav { justify-content: end; flex-wrap: wrap; gap: 10px; }
@@ -227,6 +233,7 @@ code { white-space: pre-wrap; overflow-wrap: anywhere; }
   .form-grid .wide { grid-column: auto; }
   .panel { padding: 17px; }
   .page-heading, .record-head { align-items: flex-start; flex-direction: column; }
+  .delivery-neighborhood { align-items: stretch; flex-direction: column; }
   .menu-page .container { width: 100%; margin: 12px auto 34px; padding: 0 14px; }
   .menu-hero { min-height: 205px; gap: 14px; padding: 23px 18px; border-radius: 18px; }
   .restaurant-logo { width: 65px; height: 65px; border-radius: 18px; }

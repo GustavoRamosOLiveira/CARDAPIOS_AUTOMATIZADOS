@@ -6,7 +6,18 @@
   let orderWasRegistered = false;
   const orderRequestTimeoutMs = 30000;
   const dialog = document.getElementById("cart-dialog");
+  const deliveryCity = document.getElementById("delivery-city");
+  const deliveryNeighborhood = document.getElementById("delivery-neighborhood");
+  const deliveryLocationFields = document.getElementById("delivery-location-fields");
+  const deliveryFeeLine = document.getElementById("delivery-fee-line");
+  let latestQuote = null;
+  let quoteRequestId = 0;
   const formatMoney = (cents) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+
+  function invalidateQuote() {
+    quoteRequestId += 1;
+    latestQuote = null;
+  }
 
   document.querySelectorAll(".add-product").forEach((button) => {
     button.addEventListener("click", () => {
@@ -19,6 +30,7 @@
       else cart.push({ key, product_id: Number(button.dataset.productId), quantity: 1, addon_ids: addonIds, note });
       card.querySelectorAll(".addon-choice").forEach((input) => { input.checked = false; });
       card.querySelector(".product-note-input").value = "";
+      invalidateQuote();
       renderCart();
       refreshQuote();
     });
@@ -44,6 +56,7 @@
       less.addEventListener("click", () => {
         item.quantity -= 1;
         if (item.quantity <= 0) cart.splice(index, 1);
+        invalidateQuote();
         renderCart();
         refreshQuote();
       });
@@ -51,26 +64,54 @@
       more.type = "button";
       more.className = "button secondary small";
       more.textContent = "+";
-      more.addEventListener("click", () => { item.quantity = Math.min(99, item.quantity + 1); renderCart(); refreshQuote(); });
+      more.addEventListener("click", () => {
+        item.quantity = Math.min(99, item.quantity + 1);
+        invalidateQuote();
+        renderCart();
+        refreshQuote();
+      });
       controls.append(less, more);
       row.append(name, quantity, controls);
       container.append(row);
     });
     document.getElementById("cart-count").textContent = count;
-    const total = estimateTotal();
+    const total = latestQuote ? latestQuote.total_cents : estimateSubtotal();
     document.getElementById("cart-total").textContent = formatMoney(total);
     document.getElementById("checkout-total").textContent = formatMoney(total);
+    if (deliveryFeeLine) {
+      if (latestQuote) {
+        deliveryFeeLine.textContent = `Taxa de entrega: ${formatMoney(latestQuote.delivery_fee_cents)}`;
+      } else if (config.deliveryRatesEnabled && document.getElementById("fulfillment").value === "delivery") {
+        deliveryFeeLine.textContent = "Selecione cidade e bairro para calcular a entrega.";
+      } else {
+        deliveryFeeLine.textContent = "Entrega: R$ 0,00";
+      }
+    }
     document.getElementById("cart-empty").hidden = cart.length > 0;
-    document.getElementById("submit-order").disabled = cart.length === 0;
+    document.getElementById("submit-order").disabled = cart.length === 0
+      || (config.deliveryRatesEnabled
+        && document.getElementById("fulfillment").value === "delivery"
+        && !latestQuote);
     document.getElementById("refresh-quote").disabled = cart.length === 0;
   }
 
   async function refreshQuote() {
-    if (!cart.length) return;
+    const requestId = ++quoteRequestId;
+    latestQuote = null;
+    renderCart();
+    if (!cart.length) return false;
+    const errorBox = document.getElementById("checkout-error");
+    const fulfillment = document.getElementById("fulfillment").value;
+    if (config.deliveryRatesEnabled && fulfillment === "delivery"
+        && (!deliveryCity.value || !deliveryNeighborhood.value)) {
+      errorBox.className = "notice info";
+      errorBox.textContent = "Selecione uma cidade e um bairro para calcular a taxa.";
+      errorBox.hidden = false;
+      return false;
+    }
     const formData = new FormData(document.getElementById("checkout-form"));
     const payload = Object.fromEntries(formData.entries());
     payload.items = cart.map(({ product_id, quantity, addon_ids, note }) => ({ product_id, quantity, addon_ids, note }));
-    const errorBox = document.getElementById("checkout-error");
     try {
       const response = await fetch(`/api/restaurantes/${encodeURIComponent(config.restaurantSlug)}/cotacao`, {
         method: "POST",
@@ -79,18 +120,21 @@
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Não foi possível calcular o total.");
-      const total = formatMoney(result.total_cents);
-      document.getElementById("checkout-total").textContent = total;
-      document.getElementById("cart-total").textContent = total;
+      if (requestId !== quoteRequestId) return false;
+      latestQuote = result;
+      renderCart();
       errorBox.hidden = true;
+      return true;
     } catch (error) {
+      if (requestId !== quoteRequestId) return false;
+      errorBox.className = "notice error";
       errorBox.textContent = error.message || "Falha ao calcular o total.";
       errorBox.hidden = false;
+      return false;
     }
   }
 
-  function estimateTotal() {
-    const fulfillment = document.getElementById("fulfillment").value;
+  function estimateSubtotal() {
     return cart.reduce((sum, item) => {
       const product = document.querySelector(`[data-product-id="${item.product_id}"]`).closest(".product-card");
       const price = Math.round(Number(product.querySelector(".price").textContent.replace(/[^\d,]/g, "").replace(",", ".")) * 100);
@@ -100,19 +144,73 @@
         return total + (match ? Math.round(Number(match[1].replace(".", "").replace(",", ".")) * 100) : 0);
       }, 0);
       return sum + (price + addonPrices) * item.quantity;
-    }, fulfillment === "delivery" ? config.deliveryFee : 0);
+    }, 0);
+  }
+
+  async function loadNeighborhoods() {
+    invalidateQuote();
+    deliveryNeighborhood.replaceChildren(new Option("Selecione primeiro a cidade", ""));
+    deliveryNeighborhood.disabled = true;
+    renderCart();
+    if (!deliveryCity.value) {
+      refreshQuote();
+      return;
+    }
+    const selectedCityId = deliveryCity.value;
+    const errorBox = document.getElementById("checkout-error");
+    try {
+      const response = await fetch(
+        `/api/restaurantes/${encodeURIComponent(config.restaurantSlug)}/cidades/${encodeURIComponent(selectedCityId)}/bairros`,
+      );
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Não foi possível carregar os bairros.");
+      if (selectedCityId !== deliveryCity.value) return;
+      deliveryNeighborhood.replaceChildren(new Option("Selecione um bairro", ""));
+      result.neighborhoods.forEach((neighborhood) => {
+        deliveryNeighborhood.add(new Option(neighborhood.name, neighborhood.id));
+      });
+      deliveryNeighborhood.disabled = false;
+      if (!result.neighborhoods.length) {
+        errorBox.className = "notice info";
+        errorBox.textContent = "Nenhum bairro foi cadastrado para esta cidade.";
+        errorBox.hidden = false;
+      } else {
+        errorBox.hidden = true;
+      }
+    } catch (error) {
+      errorBox.className = "notice error";
+      errorBox.textContent = error.message || "Falha ao carregar os bairros.";
+      errorBox.hidden = false;
+    }
   }
 
   document.getElementById("open-cart").addEventListener("click", () => dialog.showModal());
   document.getElementById("refresh-quote").addEventListener("click", refreshQuote);
   document.getElementById("fulfillment").addEventListener("change", (event) => {
-    document.getElementById("address-field").hidden = event.target.value !== "delivery";
-    document.querySelector('[name="address"]').required = event.target.value === "delivery";
+    const isDelivery = event.target.value === "delivery";
+    document.getElementById("address-field").hidden = !isDelivery;
+    document.querySelector('[name="address"]').required = isDelivery;
+    if (deliveryLocationFields) deliveryLocationFields.hidden = !isDelivery;
+    if (deliveryCity) deliveryCity.required = isDelivery;
+    if (deliveryNeighborhood) deliveryNeighborhood.required = isDelivery;
+    invalidateQuote();
     renderCart();
     refreshQuote();
   });
+  if (deliveryCity) deliveryCity.addEventListener("change", loadNeighborhoods);
+  if (deliveryNeighborhood) {
+    deliveryNeighborhood.addEventListener("change", () => {
+      invalidateQuote();
+      renderCart();
+      refreshQuote();
+    });
+  }
   const coupon = document.querySelector('[name="coupon_code"]');
-  if (coupon) coupon.addEventListener("change", refreshQuote);
+  if (coupon) coupon.addEventListener("change", () => {
+    invalidateQuote();
+    renderCart();
+    refreshQuote();
+  });
   document.getElementById("product-search").addEventListener("input", (event) => {
     const query = event.target.value.trim().toLocaleLowerCase("pt-BR");
     document.querySelectorAll(".product-card").forEach((card) => {
@@ -122,6 +220,8 @@
   document.getElementById("checkout-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     if (isSubmittingOrder || orderWasRegistered) return;
+    if (config.deliveryRatesEnabled && document.getElementById("fulfillment").value === "delivery"
+        && !latestQuote && !await refreshQuote()) return;
     isSubmittingOrder = true;
     const form = event.currentTarget;
     const submit = document.getElementById("submit-order");
@@ -197,5 +297,7 @@
       }
     }
   });
+  document.getElementById("address-field").hidden = document.getElementById("fulfillment").value !== "delivery";
+  document.querySelector('[name="address"]').required = document.getElementById("fulfillment").value === "delivery";
   renderCart();
 })();

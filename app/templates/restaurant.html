@@ -11,12 +11,60 @@
     <label>Nome<input name="name" value="{{ restaurant.name }}" required></label>
     <label>WhatsApp com DDD<input name="phone" value="{{ restaurant.phone }}" required></label>
     <label>Endereço<input name="address" value="{{ restaurant.address }}"></label>
-    <label>Taxa de entrega (R$)<input name="delivery_fee" type="number" step="0.01" min="0" value="{{ '%.2f'|format(restaurant.delivery_fee_cents/100) }}" {% if not plan_features.get('delivery') %}disabled{% endif %}></label>
     <label class="wide">Descrição<input name="description" value="{{ restaurant.description }}"></label>
     <label class="wide">Horários de funcionamento<input name="opening_hours" value="{{ restaurant.opening_hours }}" placeholder="Ex.: Seg-Sáb, 18h às 23h"></label>
     <button class="button" type="submit">Salvar informações</button>
   </form>
 </section>
+{% if plan_features.get('delivery') %}
+<section class="panel" id="taxas-entrega">
+  <h2>Taxas de Entrega</h2>
+  <p class="muted">Defina a taxa padrão por cidade e, se necessário, uma taxa diferente para cada bairro.</p>
+  <form method="post" action="{{ url_for('restaurant.create_delivery_city') }}" class="inline-form delivery-city-create">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Cidade<input name="name" maxlength="100" placeholder="Nome da cidade" required></label>
+    <label>Taxa padrão (R$)<input name="default_fee" type="number" min="0" step="0.01" placeholder="0,00" required></label>
+    <button class="button small" type="submit">Adicionar cidade</button>
+  </form>
+  {% for city in delivery_cities %}
+  <article class="record delivery-city">
+    <div class="record-head"><h3>{{ city.name }}</h3><span>Taxa padrão: {{ city.default_fee_cents|brl }}</span></div>
+    <form method="post" action="{{ url_for('restaurant.update_delivery_city', city_id=city.id) }}" class="form-grid compact">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Cidade<input name="name" maxlength="100" value="{{ city.name }}" required></label>
+      <label>Taxa padrão (R$)<input name="default_fee" type="number" min="0" step="0.01" value="{{ '%.2f'|format(city.default_fee_cents/100) }}" required></label>
+      <button class="button small" type="submit">Salvar cidade</button>
+    </form>
+    {% for neighborhood in city.neighborhoods %}
+    <div class="delivery-neighborhood">
+      <form method="post" action="{{ url_for('restaurant.update_delivery_neighborhood', neighborhood_id=neighborhood.id) }}" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label>Bairro<input name="name" maxlength="100" value="{{ neighborhood.name }}" required></label>
+        <label>Taxa própria (R$)<input name="fee" type="number" min="0" step="0.01" value="{% if neighborhood.fee_cents is not none %}{{ '%.2f'|format(neighborhood.fee_cents/100) }}{% endif %}" placeholder="Usar taxa da cidade"></label>
+        <button class="button secondary small" type="submit">Salvar bairro</button>
+      </form>
+      <form method="post" action="{{ url_for('restaurant.delete_delivery_neighborhood', neighborhood_id=neighborhood.id) }}" class="inline delivery-delete-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="link-button danger" type="submit">Excluir bairro</button>
+      </form>
+    </div>
+    {% endfor %}
+    <form method="post" action="{{ url_for('restaurant.create_delivery_neighborhood', city_id=city.id) }}" class="inline-form delivery-neighborhood-create">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Novo bairro<input name="name" maxlength="100" required></label>
+      <label>Taxa própria (R$)<input name="fee" type="number" min="0" step="0.01" placeholder="Usar taxa da cidade"></label>
+      <button class="button small" type="submit">Adicionar bairro</button>
+    </form>
+    <form method="post" action="{{ url_for('restaurant.delete_delivery_city', city_id=city.id) }}" class="delivery-delete-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="link-button danger" type="submit">Excluir cidade e bairros</button>
+    </form>
+  </article>
+  {% else %}
+  <p class="muted">Nenhuma cidade cadastrada.</p>
+  {% endfor %}
+</section>
+{% endif %}
 <section class="panel" id="categorias">
   <h2>Categorias</h2>
   <form method="post" action="{{ url_for('restaurant.create_category') }}" class="inline-form">
@@ -172,7 +220,7 @@
   {% for order in active_orders %}
   <article class="record">
     <div class="record-head"><div><h3>Pedido #{{ order.id }} &middot; {{ order.status }}</h3><p class="muted">{{ order.created_at|local_datetime }} &middot; {{ order.customer_name }} &middot; {{ order.customer_phone }}</p></div><strong>{{ order.total_cents|brl }}</strong></div>
-    <p>{{ 'Entrega' if order.fulfillment == 'delivery' else 'Retirada' }}{% if order.address %} &middot; {{ order.address }}{% endif %} &middot; {{ order.payment_method }}</p>
+    <p>{{ 'Entrega' if order.fulfillment == 'delivery' else 'Retirada' }}{% if order.address %} &middot; {{ order.address }}{% endif %}{% if order.delivery_city and order.delivery_neighborhood %} &middot; {{ order.delivery_neighborhood }}, {{ order.delivery_city }}{% endif %}{% if order.fulfillment == 'delivery' %} &middot; Taxa: {{ order.delivery_fee_cents|brl }}{% endif %} &middot; {{ order.payment_method }}</p>
     <ul>{% for item in order.items %}<li>{{ item.quantity }}&times; {{ item.product }} ({{ item.unit_price_cents|brl }} cada){% if item.addons %} &middot; Adicionais: {{ item.addons|join(', ') }}{% endif %}{% if item.note %} &middot; {{ item.note }}{% endif %}</li>{% endfor %}</ul>
     {% if order.notes %}<p>Observa&ccedil;&otilde;es: {{ order.notes }}</p>{% endif %}
     <form method="post" action="{{ url_for('restaurant.update_order_status', order_id=order.id) }}" class="form-grid">
@@ -189,7 +237,7 @@
   <details class="record order-history">
     <summary>Pedido #{{ order.id }} &middot; {{ order.created_at|local_datetime }} &middot; {{ order.customer_name }} &middot; {{ order.total_cents|brl }}</summary>
     <p>Status: {{ order.status }} &middot; {{ order.customer_phone }}</p>
-    <p>{{ 'Entrega' if order.fulfillment == 'delivery' else 'Retirada' }}{% if order.address %} &middot; {{ order.address }}{% endif %} &middot; {{ order.payment_method }}</p>
+    <p>{{ 'Entrega' if order.fulfillment == 'delivery' else 'Retirada' }}{% if order.address %} &middot; {{ order.address }}{% endif %}{% if order.delivery_city and order.delivery_neighborhood %} &middot; {{ order.delivery_neighborhood }}, {{ order.delivery_city }}{% endif %}{% if order.fulfillment == 'delivery' %} &middot; Taxa: {{ order.delivery_fee_cents|brl }}{% endif %} &middot; {{ order.payment_method }}</p>
     <ul>{% for item in order.items %}<li>{{ item.quantity }}&times; {{ item.product }} ({{ item.unit_price_cents|brl }} cada){% if item.addons %} &middot; Adicionais: {{ item.addons|join(', ') }}{% endif %}{% if item.note %} &middot; {{ item.note }}{% endif %}</li>{% endfor %}</ul>
     {% if order.notes %}<p>Observa&ccedil;&otilde;es: {{ order.notes }}</p>{% endif %}
   </details>
