@@ -33,13 +33,18 @@ from app.models import (
     MAX_PASSWORD_LENGTH,
     MIN_PASSWORD_LENGTH,
     AuditLog,
+    AddonGroup,
     Category,
+    Combo,
+    ComboItem,
+    Coupon,
     DeliveryCity,
     DeliveryNeighborhood,
     LoginRateLimit,
     Payment,
     Plan,
     Product,
+    ProductAddon,
     Order,
     Restaurant,
     Subscription,
@@ -962,6 +967,223 @@ class PlatformTestCase(unittest.TestCase):
         self.assertNotIn(b"Cliente Privado do Outro", history_section)
         response = self.client.post(f"/painel/pedidos/{order.id}/status", data={"status": ORDER_STATUSES[4]})
         self.assertEqual(response.status_code, 404)
+        db.session.refresh(order)
+        self.assertEqual(order.status, ORDER_STATUSES[4])
+
+    def test_restaurant_cannot_delete_another_restaurants_product(self):
+        other = Restaurant(
+            name="Outro", slug="outro", plan_id=self.basic.id, access_override="free",
+        )
+        db.session.add(other)
+        db.session.flush()
+        category = Category(restaurant_id=other.id, name="Categoria B")
+        db.session.add(category)
+        db.session.flush()
+        product = Product(
+            restaurant_id=other.id, category_id=category.id,
+            name="Produto B", price_cents=1200,
+        )
+        db.session.add(product)
+        db.session.commit()
+
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post(f"/painel/produtos/{product.id}/excluir")
+
+        self.assertEqual(response.status_code, 404)
+        db.session.refresh(product)
+        self.assertTrue(product.is_active)
+        self.assertEqual(
+            Product.query.filter_by(id=product.id, restaurant_id=other.id).count(),
+            1,
+        )
+
+    def test_product_cannot_use_another_restaurants_category(self):
+        other = Restaurant(
+            name="Outro", slug="outro", plan_id=self.basic.id, access_override="free",
+        )
+        db.session.add(other)
+        db.session.flush()
+        foreign_category = Category(restaurant_id=other.id, name="Categoria B")
+        db.session.add(foreign_category)
+        db.session.commit()
+
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/produtos", data={
+            "name": "Produto inválido",
+            "price": "12.00",
+            "category_id": foreign_category.id,
+        })
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            Product.query.filter_by(name="Produto inválido").count(),
+            0,
+        )
+
+        db.session.add(Product(
+            restaurant_id=self.restaurant.id,
+            category_id=foreign_category.id,
+            name="Inserção inválida",
+            price_cents=1200,
+        ))
+        with self.assertRaises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+        self.assertEqual(
+            Product.query.filter_by(name="Inserção inválida").count(),
+            0,
+        )
+
+    def test_addon_and_coupon_from_another_restaurant_are_rejected(self):
+        other = Restaurant(
+            name="Outro", slug="outro", plan_id=self.restaurant.plan_id,
+            access_override="free", phone="5511888888888",
+        )
+        db.session.add(other)
+        db.session.flush()
+        other_category = Category(restaurant_id=other.id, name="Categoria B")
+        db.session.add(other_category)
+        db.session.flush()
+        other_product = Product(
+            restaurant_id=other.id, category_id=other_category.id,
+            name="Produto B", price_cents=1500,
+        )
+        addon = ProductAddon(
+            product_id=self.product.id, name="Adicional A", price_cents=200,
+        )
+        coupon = Coupon(
+            restaurant_id=self.restaurant.id, code="CUPOMA",
+            discount_percent=10,
+        )
+        db.session.add_all([other_product, addon, coupon])
+        db.session.commit()
+
+        response = self.client.post(
+            f"/api/restaurantes/{other.slug}/pedidos",
+            json={
+                "idempotency_key": "28cd915f-979c-42d2-b541-419d2e637211",
+                "customer_name": "Cliente",
+                "customer_phone": "11987654321",
+                "fulfillment": "pickup",
+                "payment_method": "Pix",
+                "items": [{
+                    "product_id": other_product.id,
+                    "quantity": 1,
+                    "addon_ids": [addon.id],
+                }],
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Order.query.filter_by(restaurant_id=other.id).count(), 0)
+
+        quote = self.client.post(
+            f"/api/restaurantes/{other.slug}/cotacao",
+            json={
+                "fulfillment": "pickup",
+                "items": [{"product_id": other_product.id, "quantity": 1}],
+                "coupon_code": coupon.code,
+            },
+        )
+        self.assertEqual(quote.status_code, 400)
+        self.assertEqual(Order.query.filter_by(restaurant_id=other.id).count(), 0)
+
+    def test_delivery_city_and_neighborhood_ids_are_scoped_to_restaurant(self):
+        other = Restaurant(
+            name="Outro", slug="outro", plan_id=self.restaurant.plan_id,
+            access_override="free", phone="5511888888888",
+        )
+        db.session.add(other)
+        db.session.flush()
+        other_category = Category(restaurant_id=other.id, name="Categoria B")
+        db.session.add(other_category)
+        db.session.flush()
+        other_product = Product(
+            restaurant_id=other.id, category_id=other_category.id,
+            name="Produto B", price_cents=1500,
+        )
+        other_city = DeliveryCity(
+            restaurant_id=other.id, name="Cidade B", default_fee_cents=500,
+        )
+        db.session.add_all([other_product, other_city])
+        db.session.flush()
+        db.session.add(DeliveryNeighborhood(
+            city_id=other_city.id, name="Bairro B",
+        ))
+        db.session.commit()
+
+        foreign_city_quote = self.client.post(
+            f"/api/restaurantes/{other.slug}/cotacao",
+            json={
+                "fulfillment": "delivery",
+                "delivery_city_id": self.delivery_city.id,
+                "delivery_neighborhood_id": self.delivery_neighborhood.id,
+                "items": [{"product_id": other_product.id, "quantity": 1}],
+            },
+        )
+        self.assertEqual(foreign_city_quote.status_code, 400)
+        foreign_neighborhood_quote = self.client.post(
+            f"/api/restaurantes/{other.slug}/cotacao",
+            json={
+                "fulfillment": "delivery",
+                "delivery_city_id": other_city.id,
+                "delivery_neighborhood_id": self.delivery_neighborhood.id,
+                "items": [{"product_id": other_product.id, "quantity": 1}],
+            },
+        )
+        self.assertEqual(foreign_neighborhood_quote.status_code, 400)
+        self.assertEqual(Order.query.filter_by(restaurant_id=other.id).count(), 0)
+
+    def test_public_menus_show_only_their_own_categories_and_products(self):
+        other = Restaurant(
+            name="Outro", slug="outro", plan_id=self.basic.id, access_override="free",
+        )
+        db.session.add(other)
+        db.session.flush()
+        other_category = Category(restaurant_id=other.id, name="Categoria exclusiva B")
+        db.session.add(other_category)
+        db.session.flush()
+        other_product = Product(
+            restaurant_id=other.id, category_id=other_category.id,
+            name="Produto exclusivo B", price_cents=1300,
+        )
+        db.session.add(other_product)
+        db.session.commit()
+
+        menu_a = self.client.get(f"/{self.restaurant.slug}")
+        menu_b = self.client.get(f"/{other.slug}")
+
+        self.assertEqual(menu_a.status_code, 200)
+        self.assertIn(self.product.name.encode(), menu_a.data)
+        self.assertNotIn(b"Produto exclusivo B", menu_a.data)
+        self.assertNotIn(b"Categoria exclusiva B", menu_a.data)
+        self.assertEqual(menu_b.status_code, 200)
+        self.assertIn(b"Produto exclusivo B", menu_b.data)
+        self.assertIn(b"Categoria exclusiva B", menu_b.data)
+        self.assertNotIn(self.product.name.encode(), menu_b.data)
+
+    def test_inactive_user_loses_an_existing_session(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        self.assertEqual(self.client.get("/painel/").status_code, 200)
+
+        self.manager.is_active = False
+        db.session.commit()
+        response = self.client.get("/painel/")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/entrar", response.location)
+
+    def test_superadmin_can_still_manage_multiple_restaurants(self):
+        self.login("admin@example.test", "Correct-Horse-Battery-1")
+        other = Restaurant(
+            name="Outro", slug="outro", plan_id=self.basic.id, access_override="free",
+        )
+        db.session.add(other)
+        db.session.commit()
+
+        response = self.client.get("/admin/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(self.restaurant.name.encode(), response.data)
+        self.assertIn(other.name.encode(), response.data)
 
     def test_quote_returns_server_calculated_total(self):
         response = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
@@ -2961,6 +3183,212 @@ class PlatformTestCase(unittest.TestCase):
         response = self.client.post("/cobranca/checkout", data={"plan": "professional"})
         self.assertEqual(response.status_code, 302)
         self.assertEqual(Subscription.query.count(), 0)
+
+
+    def test_combo_crud_public_display_and_server_pricing(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        create = self.client.post("/painel/combos", data={
+            "name": "Combo X-Burger", "description": "Lanche e bebida",
+            "price": "19.90", "reference_price": "25.00",
+            "category_id": str(self.category.id), "product_ids": [str(self.product.id)],
+            f"quantity_{self.product.id}": "2", "sort_order": "3",
+        })
+        self.assertEqual(create.status_code, 302)
+        combo = Combo.query.one()
+        self.assertEqual(combo.components[0].quantity, 2)
+        response = self.client.get(f"/{self.restaurant.slug}")
+        self.assertIn(b"Combo X-Burger", response.data)
+        self.assertIn(b"Combo", response.data)
+        quote = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
+            "fulfillment": "pickup", "items": [{"combo_id": combo.id, "quantity": 1}],
+        })
+        self.assertEqual(quote.status_code, 200)
+        self.assertEqual(quote.json["subtotal_cents"], 1990)
+        update = self.client.post(f"/painel/combos/{combo.id}", data={
+            "name": "Combo atualizado", "price": "18.50", "reference_price": "",
+            "category_id": str(self.category.id), "product_ids": [str(self.product.id)],
+            f"quantity_{self.product.id}": "1", "is_available": "yes", "is_active": "yes",
+        })
+        self.assertEqual(update.status_code, 302)
+        db.session.refresh(combo)
+        self.assertEqual(combo.name, "Combo atualizado")
+        self.assertEqual(combo.price_cents, 1850)
+
+    def test_foreign_combo_and_group_products_are_rejected(self):
+        other = Restaurant(name="Outro", slug="outro-combo", plan_id=self.restaurant.plan_id, access_override="free")
+        db.session.add(other)
+        db.session.flush()
+        category = Category(restaurant_id=other.id, name="Categoria")
+        db.session.add(category)
+        db.session.flush()
+        foreign_product = Product(restaurant_id=other.id, category_id=category.id, name="Outro produto", price_cents=1000)
+        foreign_combo = Combo(restaurant_id=other.id, category_id=category.id, name="Outro combo", price_cents=1500)
+        db.session.add_all([foreign_product, foreign_combo])
+        db.session.flush()
+        foreign_combo.components.append(ComboItem(product=foreign_product, quantity=1))
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/grupos-adicionais", data={
+            "name": "Grupo indevido", "min_choices": "0", "max_choices": "1",
+            "product_ids": [str(foreign_product.id)],
+        })
+        self.assertEqual(response.status_code, 404)
+        quote = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
+            "fulfillment": "pickup", "items": [{"combo_id": foreign_combo.id, "quantity": 1}],
+        })
+        self.assertEqual(quote.status_code, 400)
+
+    def test_addon_group_limits_option_editing_and_price_validation(self):
+        self.restaurant.plan_id = Plan.query.filter_by(slug="professional").one().id
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/grupos-adicionais", data={
+            "name": "Adicionais do hambúrguer", "description": "Escolha uma opção",
+            "min_choices": "1", "max_choices": "1", "product_ids": [str(self.product.id)],
+        })
+        self.assertEqual(response.status_code, 302)
+        group = AddonGroup.query.one()
+        self.client.post(f"/painel/grupos-adicionais/{group.id}/opcoes", data={"name": "Queijo extra", "price": "3.00"})
+        option = group.options[0]
+        edit = self.client.post(f"/painel/grupos-adicionais/{group.id}/opcoes/{option.id}", data={"name": "Queijo", "price": "3.50"})
+        self.assertEqual(edit.status_code, 302)
+        group_edit = self.client.post(f"/painel/grupos-adicionais/{group.id}", data={
+            "name": "Extras", "description": "Editar grupo", "min_choices": "1",
+            "max_choices": "1", "product_ids": [str(self.product.id)], "is_active": "yes",
+        })
+        self.assertEqual(group_edit.status_code, 302)
+        self.client.post(f"/painel/grupos-adicionais/{group.id}/opcoes", data={"name": "Bacon", "price": "5.00"})
+        second_option = group.options[1]
+        quote = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
+            "fulfillment": "pickup", "items": [{"product_id": self.product.id, "quantity": 1, "addon_ids": [option.id]}],
+        })
+        self.assertEqual(quote.status_code, 200)
+        self.assertEqual(quote.json["subtotal_cents"], self.product.price_cents + 350)
+        over_limit = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
+            "fulfillment": "pickup", "items": [{"product_id": self.product.id, "quantity": 1, "addon_ids": [option.id, second_option.id]}],
+        })
+        self.assertEqual(over_limit.status_code, 400)
+        self.client.post(f"/painel/adicionais/{option.id}/disponibilidade")
+        unavailable = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
+            "fulfillment": "pickup", "items": [{"product_id": self.product.id, "quantity": 1, "addon_ids": [option.id]}],
+        })
+        self.assertEqual(unavailable.status_code, 400)
+        missing = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
+            "fulfillment": "pickup", "items": [{"product_id": self.product.id, "quantity": 1}],
+        })
+        self.assertEqual(missing.status_code, 400)
+
+    def test_sold_out_products_remain_visible_but_cannot_be_quoted(self):
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post(f"/painel/produtos/{self.product.id}/disponibilidade")
+        self.assertEqual(response.status_code, 302)
+        db.session.refresh(self.product)
+        self.assertFalse(self.product.is_available)
+        public = self.client.get(f"/{self.restaurant.slug}")
+        self.assertIn(self.product.name.encode(), public.data)
+        self.assertIn(b"Esgotado", public.data)
+        quote = self.client.post(f"/api/restaurantes/{self.restaurant.slug}/cotacao", json={
+            "fulfillment": "pickup", "items": [{"product_id": self.product.id, "quantity": 1}],
+        })
+        self.assertEqual(quote.status_code, 400)
+        self.client.post(f"/painel/produtos/{self.product.id}/disponibilidade")
+        db.session.refresh(self.product)
+        self.assertTrue(self.product.is_available)
+
+    def test_combo_editor_requires_restaurant_authentication(self):
+        response = self.client.get("/painel/")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.client.get("/painel/combos-e-adicionais").status_code, 302)
+        response = self.client.post("/painel/combos", data={"name": "Unauthorized"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Combo.query.count(), 0)
+
+    def test_duplicate_product_copies_commercial_fields_without_history(self):
+        from app.models import ProductReview
+        addon = ProductAddon(product_id=self.product.id, name="Queijo", price_cents=250)
+        db.session.add(addon)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post(f"/painel/produtos/{self.product.id}/duplicar")
+        self.assertEqual(response.status_code, 302)
+        clone = Product.query.filter(Product.id != self.product.id).one()
+        self.assertEqual(clone.name, self.product.name + " (cópia)")
+        self.assertEqual(clone.price_cents, self.product.price_cents)
+        self.assertEqual(clone.category_id, self.product.category_id)
+        self.assertEqual([(a.name, a.price_cents) for a in clone.addons], [("Queijo", 250)])
+        self.assertNotEqual(clone.addons[0].id, addon.id)
+        self.assertEqual(ProductReview.query.filter_by(product_id=clone.id).count(), 0)
+
+    def test_duplicate_product_obeys_tenant_and_plan_limit(self):
+        other = Restaurant(name="Outro", slug="outro", plan_id=self.basic.id, access_override="free")
+        db.session.add(other)
+        db.session.flush()
+        category = Category(restaurant_id=other.id, name="Categoria B")
+        db.session.add(category)
+        db.session.flush()
+        foreign = Product(restaurant_id=other.id, category_id=category.id, name="Alheio", price_cents=100)
+        db.session.add(foreign)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        self.assertEqual(self.client.post(f"/painel/produtos/{foreign.id}/duplicar").status_code, 404)
+
+    def test_reordering_persists_and_changes_public_order(self):
+        second = Product(restaurant_id=self.restaurant.id, category_id=self.category.id,
+                         name="Segundo", price_cents=300)
+        db.session.add(second)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post(f"/painel/categorias/{self.category.id}/ordenar-produtos",
+                                    json={"ids": [second.id, self.product.id]})
+        self.assertEqual(response.status_code, 200)
+        db.session.expire_all()
+        public = self.client.get(f"/{self.restaurant.slug}")
+        self.assertLess(public.data.index(b"Segundo"), public.data.index(self.product.name.encode()))
+        self.assertEqual(Product.query.get(second.id).sort_order, 0)
+
+    def test_reordering_rejects_missing_or_foreign_product_ids(self):
+        other = Restaurant(name="Outro", slug="outro", plan_id=self.basic.id, access_override="free")
+        db.session.add(other)
+        db.session.flush()
+        category = Category(restaurant_id=other.id, name="Categoria B")
+        db.session.add(category)
+        db.session.flush()
+        foreign = Product(restaurant_id=other.id, category_id=category.id, name="Alheio", price_cents=100)
+        db.session.add(foreign)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post(f"/painel/categorias/{self.category.id}/ordenar-produtos",
+                                    json={"ids": [foreign.id]})
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post(f"/painel/categorias/{category.id}/ordenar-produtos",
+                                    json={"ids": [foreign.id]})
+        self.assertEqual(response.status_code, 404)
+
+    def test_category_reordering_rejects_incomplete_payload(self):
+        second = Category(restaurant_id=self.restaurant.id, name="Bebidas")
+        db.session.add(second)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.post("/painel/categorias/ordenar", json={"ids": [self.category.id]})
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post("/painel/categorias/ordenar", json={"ids": [second.id, self.category.id]})
+        self.assertEqual(response.status_code, 200)
+        db.session.expire_all()
+        public = self.client.get(f"/{self.restaurant.slug}")
+        self.assertLess(public.data.index(b"Bebidas"), public.data.index(b"Lanches"))
+
+    def test_menu_organizer_requires_login_and_shows_complete_category_list(self):
+        response = self.client.get("/painel/organizar-cardapio")
+        self.assertEqual(response.status_code, 302)
+        second = Product(restaurant_id=self.restaurant.id, category_id=self.category.id,
+                         name="Segundo completo", price_cents=300)
+        db.session.add(second)
+        db.session.commit()
+        self.login("manager@example.test", "Correct-Horse-Battery-2")
+        response = self.client.get("/painel/organizar-cardapio")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Segundo completo", response.data)
+        self.assertIn(b"product-order-search", response.data)
 
 
 if __name__ == "__main__":

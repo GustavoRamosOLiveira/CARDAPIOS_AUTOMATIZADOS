@@ -1,17 +1,22 @@
 import json
 import re
-from datetime import date, datetime, timedelta, timezone
+import base64
+import io
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
-from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
 from .extensions import db
 from .models import (
     MAX_PASSWORD_LENGTH,
     MIN_PASSWORD_LENGTH,
     AuditLog,
+    LandingPageConfig,
     Category,
     Payment,
     Plan,
     Product,
+    ProductReview,
     Restaurant,
     Subscription,
     User,
@@ -19,9 +24,119 @@ from .models import (
 )
 from .permissions import can_access_menu, is_trial_active, require_superadmin
 from .seed import slugify
+from .landing_page import DEFAULT_LANDING_PAGE, validate_landing_page
+from sqlalchemy.orm import joinedload
 
 bp = Blueprint("admin", __name__)
 ADMIN_TIMEZONE = ZoneInfo("America/Sao_Paulo")
+
+
+def _landing_config_record():
+    record = db.session.get(LandingPageConfig, 1)
+    if record is None:
+        record = LandingPageConfig(
+            id=1,
+            draft_json=json.dumps(DEFAULT_LANDING_PAGE, ensure_ascii=False),
+            published_json=None,
+        )
+        db.session.add(record)
+        db.session.flush()
+    return record
+
+
+@bp.get("/landing")
+@require_superadmin
+def landing_editor():
+    record = db.session.get(LandingPageConfig, 1)
+    draft = DEFAULT_LANDING_PAGE
+    published = None
+    if record:
+        try:
+            draft = validate_landing_page(json.loads(record.draft_json))
+            published = validate_landing_page(json.loads(record.published_json)) if record.published_json else None
+        except (ValueError, TypeError, json.JSONDecodeError):
+            current_app.logger.error("landing_page_config_invalid")
+            draft = DEFAULT_LANDING_PAGE
+    return render_template("landing_editor.html", landing=draft, published=published)
+
+
+@bp.post("/landing/salvar")
+@require_superadmin
+def save_landing_draft():
+    payload = request.get_json(silent=True)
+    try:
+        config = validate_landing_page(payload)
+    except (ValueError, TypeError) as error:
+        return jsonify(error=str(error)), 400
+    record = _landing_config_record()
+    record.draft_json = json.dumps(config, ensure_ascii=False)
+    record.updated_at = utcnow()
+    db.session.commit()
+    return jsonify(ok=True, message="Rascunho salvo.")
+
+
+@bp.post("/landing/publicar")
+@require_superadmin
+def publish_landing_draft():
+    payload = request.get_json(silent=True)
+    try:
+        config = validate_landing_page(payload)
+    except (ValueError, TypeError) as error:
+        return jsonify(error=str(error)), 400
+    record = _landing_config_record()
+    serialized = json.dumps(config, ensure_ascii=False)
+    record.draft_json = serialized
+    record.published_json = serialized
+    record.updated_at = utcnow()
+    db.session.commit()
+    return jsonify(ok=True, message="Página publicada.")
+
+
+@bp.post("/landing/cancelar")
+@require_superadmin
+def cancel_landing_draft():
+    record = _landing_config_record()
+    record.draft_json = record.published_json or json.dumps(DEFAULT_LANDING_PAGE, ensure_ascii=False)
+    record.updated_at = utcnow()
+    db.session.commit()
+    return jsonify(ok=True, config=json.loads(record.draft_json), message="Alterações descartadas.")
+
+
+@bp.post("/landing/restaurar")
+@require_superadmin
+def reset_landing_draft():
+    record = _landing_config_record()
+    record.draft_json = json.dumps(DEFAULT_LANDING_PAGE, ensure_ascii=False)
+    record.updated_at = utcnow()
+    db.session.commit()
+    return jsonify(ok=True, config=DEFAULT_LANDING_PAGE, message="Conteúdo padrão restaurado no rascunho.")
+
+
+@bp.post("/landing/imagem")
+@require_superadmin
+def upload_landing_image():
+    upload = request.files.get("image")
+    if not upload or not upload.filename:
+        return jsonify(error="Selecione uma imagem."), 400
+    raw = upload.stream.read(1_500_001)
+    if not raw or len(raw) > 1_500_000:
+        return jsonify(error="A imagem deve ter no máximo 1,5 MB."), 400
+    try:
+        from PIL import Image, ImageOps, UnidentifiedImageError
+        Image.MAX_IMAGE_PIXELS = 20_000_000
+        with Image.open(io.BytesIO(raw)) as source:
+            if source.format not in {"JPEG", "PNG", "WEBP"}:
+                return jsonify(error="Envie uma imagem JPEG, PNG ou WebP."), 400
+            source.verify()
+        with Image.open(io.BytesIO(raw)) as source:
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            image.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+            output = io.BytesIO()
+            image.save(output, format="JPEG", quality=84, optimize=True)
+    except (OSError, ValueError, Image.DecompressionBombError, UnidentifiedImageError):
+        return jsonify(error="Não foi possível validar essa imagem."), 400
+    encoded = base64.b64encode(output.getvalue()).decode("ascii")
+    return jsonify(image_url=f"data:image/jpeg;base64,{encoded}")
 
 
 def _today_local():
@@ -116,14 +231,15 @@ def _subscription_dashboard_data(restaurants):
     )
 
 
-def audit(action, target_type, target_id, details=None):
+def audit(action, target_type, target_id, details=None, *, restaurant_id=None):
     from flask_login import current_user
 
-    restaurant_id = (
-        int(target_id)
-        if target_type == "restaurant" and str(target_id).isdigit()
-        else current_user.restaurant_id
-    )
+    if restaurant_id is None:
+        restaurant_id = (
+            int(target_id)
+            if target_type == "restaurant" and str(target_id).isdigit()
+            else current_user.restaurant_id
+        )
     db.session.add(AuditLog(
         actor_id=current_user.id,
         restaurant_id=restaurant_id,
@@ -430,6 +546,191 @@ def audit_log():
 @bp.get("/pagamentos")
 @require_superadmin
 def payment_history():
-    payments = Payment.query.order_by(Payment.created_at.desc()).limit(200).all()
-    subscriptions = Subscription.query.order_by(Subscription.created_at.desc()).limit(200).all()
-    return render_template("finance.html", payments=payments, subscriptions=subscriptions)
+    return redirect(url_for("admin.finance_dashboard"))
+
+
+@bp.get("/avaliacoes")
+@require_superadmin
+def reviews_overview():
+    status = request.args.get("status", "all")
+    rating = request.args.get("rating", "all")
+    restaurant_id = request.args.get("restaurant", "all")
+    if status not in {"all", "pending", "published", "hidden"}:
+        status = "all"
+    if rating not in {"all", "1", "2", "3", "4", "5"}:
+        rating = "all"
+    query = ProductReview.query.options(
+        joinedload(ProductReview.restaurant), joinedload(ProductReview.product),
+    ).order_by(ProductReview.created_at.desc(), ProductReview.id.desc())
+    if status != "all":
+        query = query.filter(ProductReview.status == status)
+    if rating != "all":
+        query = query.filter(ProductReview.rating == int(rating))
+    if restaurant_id.isdigit():
+        query = query.filter(ProductReview.restaurant_id == int(restaurant_id))
+    else:
+        restaurant_id = "all"
+    records = query.limit(500).all()
+    return render_template(
+        "admin_reviews.html", reviews=records,
+        restaurants=Restaurant.query.order_by(Restaurant.name).all(),
+        status_filter=status, rating_filter=rating,
+        restaurant_filter=restaurant_id,
+    )
+
+
+def _finance_local_month_start(today):
+    return datetime.combine(today.replace(day=1), time.min, ADMIN_TIMEZONE)
+
+
+@bp.get("/financeiro")
+@require_superadmin
+def finance_dashboard():
+    today = _today_local()
+    month_start = _finance_local_month_start(today).astimezone(timezone.utc)
+    next_month_date = date(today.year + (today.month == 12), 1 if today.month == 12 else today.month + 1, 1)
+    next_month_start = datetime.combine(next_month_date, time.min, ADMIN_TIMEZONE).astimezone(timezone.utc)
+    received_all_cents = db.session.query(db.func.coalesce(db.func.sum(Payment.amount_cents), 0)).filter(
+        Payment.status == "approved", Payment.currency == "BRL", Payment.approved_at.is_not(None),
+    ).scalar()
+    received_month_cents = db.session.query(db.func.coalesce(db.func.sum(Payment.amount_cents), 0)).filter(
+        Payment.status == "approved", Payment.currency == "BRL",
+        Payment.approved_at >= month_start, Payment.approved_at < next_month_start,
+    ).scalar()
+    restaurants = Restaurant.query.order_by(Restaurant.name).all()
+    plans = Plan.query.order_by(Plan.name).all()
+    latest_subscriptions = {}
+    for subscription in Subscription.query.order_by(Subscription.created_at.desc(), Subscription.id.desc()).all():
+        latest_subscriptions.setdefault((subscription.restaurant_id, subscription.plan_id), subscription)
+    payment_statuses = dict(db.session.query(Payment.status, db.func.count(Payment.id)).group_by(Payment.status).all())
+
+    status_filter = request.args.get("status", "all")
+    plan_filter = request.args.get("plan", "all")
+    search = request.args.get("q", "").strip()[:120]
+    if status_filter not in {"all", "active", "pending", "overdue", "blocked"}:
+        status_filter = "all"
+    if plan_filter != "all" and not any(str(plan.id) == plan_filter for plan in plans):
+        plan_filter = "all"
+    state_totals = {"active": 0, "pending": 0, "overdue": 0, "blocked": 0}
+    subscription_rows = []
+    for restaurant in restaurants:
+        subscription = latest_subscriptions.get((restaurant.id, restaurant.plan_id))
+        due_label, _warning = _subscription_status(restaurant.subscription_due_date, today)
+        if restaurant.access_override == "blocked" or not restaurant.is_active:
+            state = "blocked"
+            state_label = "Bloqueada" if restaurant.access_override == "blocked" else "Desativada"
+        elif restaurant.subscription_due_date and restaurant.subscription_due_date < today:
+            state, state_label = "overdue", due_label
+        elif subscription and subscription.status == "authorized" and can_access_menu(restaurant):
+            state, state_label = "active", "Ativa"
+        else:
+            state, state_label = "pending", "Pendente / sem confirma\u00e7\u00e3o"
+        state_totals[state] += 1
+        last_payment = Payment.query.filter_by(restaurant_id=restaurant.id).filter(
+            Payment.status == "approved", Payment.currency == "BRL", Payment.approved_at.is_not(None),
+        ).order_by(Payment.approved_at.desc(), Payment.id.desc()).first()
+        row = {
+            "restaurant": restaurant,
+            "subscription": subscription,
+            "state": state,
+            "state_label": state_label,
+            "due_label": due_label,
+            "monthly_amount_cents": subscription.amount_cents if subscription else None,
+            "last_payment": last_payment,
+        }
+        if status_filter != "all" and state != status_filter:
+            continue
+        if plan_filter != "all" and str(restaurant.plan_id) != plan_filter:
+            continue
+        if search and search.casefold() not in restaurant.name.casefold() and search.casefold() not in restaurant.slug.casefold():
+            continue
+        subscription_rows.append(row)
+
+    selected_restaurant_id = request.args.get("payment_restaurant", "all")
+    selected_payment_status = request.args.get("payment_status", "all")
+    payments_query = Payment.query.join(Restaurant).order_by(Payment.created_at.desc(), Payment.id.desc())
+    if selected_restaurant_id.isdigit():
+        payments_query = payments_query.filter(Payment.restaurant_id == int(selected_restaurant_id))
+    else:
+        selected_restaurant_id = "all"
+    if selected_payment_status in {"approved", "pending", "rejected", "cancelled", "refunded", "charged_back"}:
+        payments_query = payments_query.filter(Payment.status == selected_payment_status)
+    else:
+        selected_payment_status = "all"
+    payments = payments_query.limit(200).all()
+
+    upcoming_end = today + timedelta(days=30)
+    upcoming_due = [restaurant for restaurant in restaurants if restaurant.subscription_due_date and today <= restaurant.subscription_due_date <= upcoming_end]
+    month_history = []
+    for offset in range(5, -1, -1):
+        month_number = today.month - offset
+        year = today.year
+        while month_number <= 0:
+            month_number += 12
+            year -= 1
+        start_date = date(year, month_number, 1)
+        end_date = date(year + (month_number == 12), 1 if month_number == 12 else month_number + 1, 1)
+        start_at = datetime.combine(start_date, time.min, ADMIN_TIMEZONE).astimezone(timezone.utc)
+        end_at = datetime.combine(end_date, time.min, ADMIN_TIMEZONE).astimezone(timezone.utc)
+        amount = db.session.query(db.func.coalesce(db.func.sum(Payment.amount_cents), 0)).filter(
+            Payment.status == "approved", Payment.currency == "BRL",
+            Payment.approved_at >= start_at, Payment.approved_at < end_at,
+        ).scalar()
+        month_history.append({"label": start_date.strftime("%m/%Y"), "amount_cents": amount})
+
+    return render_template(
+        "finance.html", restaurants=restaurants, plans=plans,
+        subscription_rows=subscription_rows, payments=payments,
+        today=today, upcoming_due=upcoming_due, month_history=month_history,
+        metrics={
+            "restaurants": len(restaurants),
+            "active_subscriptions": state_totals["active"],
+            "overdue": state_totals["overdue"],
+            "pending_payments": payment_statuses.get("pending", 0),
+            "received_payments": payment_statuses.get("approved", 0),
+            "received_month_cents": received_month_cents or 0,
+            "received_all_cents": received_all_cents or 0,
+        },
+        search=search, status_filter=status_filter, plan_filter=plan_filter,
+        selected_restaurant_id=selected_restaurant_id,
+        selected_payment_status=selected_payment_status,
+    )
+
+
+@bp.post("/financeiro/pagamentos")
+@require_superadmin
+def record_manual_payment():
+    restaurant_raw = request.form.get("restaurant_id", "")
+    amount_raw = request.form.get("amount", "").strip().replace(",", ".")
+    paid_on_raw = request.form.get("paid_on", "").strip()
+    if not restaurant_raw.isdigit():
+        abort(400, description="Selecione um restaurante v\u00e1lido.")
+    restaurant = db.session.get(Restaurant, int(restaurant_raw))
+    if not restaurant:
+        abort(404)
+    try:
+        amount = Decimal(amount_raw)
+        paid_on = date.fromisoformat(paid_on_raw)
+    except (InvalidOperation, ValueError):
+        abort(400, description="Informe valor e data v\u00e1lidos.")
+    if paid_on > _today_local():
+        abort(400, description="A data do pagamento n\u00e3o pode estar no futuro.")
+    if not amount.is_finite() or amount <= 0 or amount.as_tuple().exponent < -2:
+        abort(400, description="O valor deve ser positivo e ter no m\u00e1ximo duas casas decimais.")
+    amount_cents = int(amount * 100)
+    if amount_cents > 2_147_483_647:
+        abort(400, description="O valor informado excede o limite aceito.")
+    paid_at = datetime.combine(paid_on, time.min, ADMIN_TIMEZONE).astimezone(timezone.utc)
+    payment = Payment(
+        provider_id=None, restaurant_id=restaurant.id, subscription_id=None,
+        amount_cents=amount_cents, currency="BRL", status="approved", approved_at=paid_at,
+        created_at=utcnow(),
+    )
+    db.session.add(payment)
+    db.session.flush()
+    audit("financial.payment.recorded", "payment", payment.id, {
+        "amount_cents": amount_cents, "paid_on": paid_on.isoformat(), "source": "manual",
+    }, restaurant_id=restaurant.id)
+    db.session.commit()
+    flash("Pagamento manual registrado no hist\u00f3rico financeiro.", "success")
+    return redirect(url_for("admin.finance_dashboard"))

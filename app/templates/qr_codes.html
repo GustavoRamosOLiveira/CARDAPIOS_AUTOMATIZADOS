@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}QR Code · {{ restaurant.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='qr-codes.css') }}">{% endblock %}
+{% block content %}
+<div class="page-heading qr-page-heading">
+  <div><p class="eyebrow">Ferramentas do cardápio</p><h1>QR Code</h1><p class="muted">Imprima ou compartilhe o acesso ao cardápio de {{ restaurant.name }}.</p></div>
+  <a class="button secondary" href="{{ url_for('restaurant.dashboard') }}">Voltar ao painel</a>
+</div>
+<section class="qr-layout">
+  <article class="panel qr-main-card">
+    <div class="qr-brand">
+      {% if theme.logo_url %}<img src="{{ theme.logo_url }}" alt="Logo de {{ restaurant.name }}" referrerpolicy="no-referrer" loading="lazy">{% endif %}
+      <h2>{{ restaurant.name }}</h2>
+      <p class="muted">Cardápio digital</p>
+    </div>
+    <img class="qr-image" src="{{ url_for('restaurant.qr_code', _external=False) }}" alt="QR Code do cardápio de {{ restaurant.name }}" width="400" height="400">
+    <p class="qr-url"><a href="{{ menu_url }}" target="_blank" rel="noopener">{{ menu_url }}</a></p>
+    <a class="button" href="{{ url_for('restaurant.qr_code') }}" download>Baixar QR Code em PNG</a>
+    <p class="muted qr-note">O código usa fundo branco, margem de leitura e alta correção de erros.</p>
+  </article>
+  <section class="panel qr-table-panel">
+    <h2>QR Codes por mesa</h2>
+    <p class="muted">Digite uma identificação por linha. Cada código abre o cardápio deste restaurante com o parâmetro <code>mesa</code>.</p>
+    {% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
+    <form method="post" action="{{ url_for('restaurant.generate_table_qr_codes') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="table-labels">Mesas</label>
+      <textarea id="table-labels" name="tables" rows="6" maxlength="{{ table_limit * 35 }}" placeholder="Mesa 01&#10;Mesa 02&#10;Mesa 03&#10;Mesa 04" required>{% for table in tables %}{{ table }}{% if not loop.last %}{{ '\n' }}{% endif %}{% endfor %}</textarea>
+      <p class="muted">Até {{ table_limit }} mesas por PDF; até 32 caracteres por identificação.</p>
+      <div class="qr-form-actions">
+        <button class="button" type="submit">Gerar prévias</button>
+        <button class="button secondary" type="submit" formaction="{{ url_for('restaurant.download_qr_codes_pdf') }}">Baixar PDF para impressão</button>
+      </div>
+    </form>
+  </section>
+</section>
+{% if tables %}
+<section class="qr-results" aria-labelledby="table-qr-heading">
+  <div class="page-heading"><div><h2 id="table-qr-heading">QR Codes gerados</h2><p class="muted">Cada código contém somente o link público e o nome da mesa.</p></div>
+    <form method="post" action="{{ url_for('restaurant.download_qr_codes_pdf') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="tables" value="{{ tables|join('\n') }}">
+      <button class="button" type="submit">Baixar todos em PDF</button>
+    </form>
+  </div>
+  <div class="qr-grid">
+  {% for table in tables %}
+    <article class="panel qr-table-card">
+      <h3>{{ table }}</h3>
+      {% if theme.logo_url %}<img class="qr-table-logo" src="{{ theme.logo_url }}" alt="Logo de {{ restaurant.name }}" referrerpolicy="no-referrer" loading="lazy">{% endif %}
+      <img src="{{ url_for('restaurant.qr_code', mesa=table) }}" alt="QR Code da mesa {{ table }}" width="280" height="280" loading="lazy">
+      <p class="muted">{{ menu_url }}?mesa={{ table|urlencode }}</p>
+      <a class="button secondary" href="{{ url_for('restaurant.qr_code', mesa=table) }}" download>Baixar PNG desta mesa</a>
+    </article>
+  {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}

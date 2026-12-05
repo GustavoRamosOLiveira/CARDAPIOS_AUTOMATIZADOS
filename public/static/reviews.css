@@ -1,0 +1,19 @@
+.product-reviews { margin: 10px 0 12px; border-top: 1px solid color-mix(in srgb, var(--menu-secondary) 20%, transparent); }
+.product-reviews > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; min-height: 42px; padding: 8px 0; color: var(--menu-secondary); cursor: pointer; font-size: .84rem; list-style-position: inside; }
+.review-stars { color: #a56700; font-weight: 800; letter-spacing: .04em; }
+.review-action { margin-left: auto; color: var(--menu-button); font-weight: 700; }
+.review-panel { padding: 8px 0 4px; }
+.review-panel h4 { margin: 4px 0 10px; color: var(--menu-text); }
+.public-review { margin: 8px 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--menu-secondary) 7%, var(--menu-card)); }
+.public-review p { margin: 5px 0 0; color: var(--menu-text); font-size: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-disclaimer { margin: 10px 0; color: var(--menu-secondary); font-size: .78rem; }
+.review-form { display: grid; gap: 10px; margin-top: 12px; padding: 12px; border: 1px solid color-mix(in srgb, var(--menu-secondary) 20%, transparent); border-radius: 12px; }
+.review-form label { display: grid; gap: 5px; color: var(--menu-text); font-size: .88rem; font-weight: 650; }
+.review-form select, .review-form textarea { width: 100%; min-height: 42px; padding: 9px 11px; color: var(--menu-text); background: var(--menu-card); border: 1px solid color-mix(in srgb, var(--menu-secondary) 40%, transparent); border-radius: 9px; font: inherit; }
+.review-form textarea { resize: vertical; }
+.review-form .button { justify-self: start; }
+@media (max-width: 560px) {
+  .product-reviews > summary { align-items: flex-start; }
+  .review-action { width: 100%; margin-left: 20px; }
+  .review-form .button { width: 100%; }
+}

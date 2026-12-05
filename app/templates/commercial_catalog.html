@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}Combos e adicionais · {{ restaurant.name }}{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">Catálogo</p><h1>Combos e adicionais</h1><p class="muted">Configure combos, grupos de escolhas e disponibilidade para todos os produtos.</p></div><a class="button secondary" href="{{ url_for('restaurant.dashboard') }}#produtos">Voltar ao painel</a></div>
+{% include "_commercial_catalog.html" %}
+{% endblock %}

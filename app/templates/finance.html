@@ -1,11 +1,67 @@
 {% extends "base.html" %}
-{% block title %}Financeiro{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='finance.css') }}">{% endblock %}
+{% block title %}Financeiro · Super Admin{% endblock %}
 {% block content %}
-<h1>Pagamentos e assinaturas</h1>
-<section class="panel"><h2>Pagamentos</h2><div class="table-wrap"><table><thead><tr><th>Restaurante</th><th>Mercado Pago</th><th>Valor</th><th>Status</th><th>Aprovado em</th></tr></thead><tbody>
-{% for payment in payments %}<tr><td>{{ payment.restaurant.name }}</td><td>{{ payment.provider_id }}</td><td>{{ payment.amount_cents|brl }}</td><td>{{ payment.status }}</td><td>{{ payment.approved_at or '—' }}</td></tr>{% else %}<tr><td colspan="5">Nenhum pagamento confirmado pelo provedor.</td></tr>{% endfor %}
-</tbody></table></div></section>
-<section class="panel"><h2>Assinaturas</h2><div class="table-wrap"><table><thead><tr><th>Restaurante</th><th>Plano</th><th>Mercado Pago</th><th>Status</th><th>Atualizada</th></tr></thead><tbody>
-{% for subscription in subscriptions %}<tr><td>{{ subscription.restaurant.name }}</td><td>{{ subscription.plan.name }}</td><td>{{ subscription.provider_id or 'Aguardando checkout' }}</td><td>{{ subscription.status }}</td><td>{{ subscription.updated_at }}</td></tr>{% else %}<tr><td colspan="5">Nenhuma assinatura.</td></tr>{% endfor %}
-</tbody></table></div></section>
+<div class="page-heading finance-heading">
+  <div><p class="eyebrow">Super Admin</p><h1>Financeiro</h1><p class="muted">Acompanhe pagamentos confirmados, assinaturas e vencimentos.</p></div>
+  <a class="button secondary" href="{{ url_for('admin.dashboard') }}">Voltar à administração</a>
+</div>
+<section class="finance-metrics" aria-label="Indicadores financeiros">
+  <article class="finance-metric"><span>Restaurantes cadastrados</span><strong>{{ metrics.restaurants }}</strong></article>
+  <article class="finance-metric"><span>Assinaturas ativas</span><strong>{{ metrics.active_subscriptions }}</strong></article>
+  <article class="finance-metric"><span>Assinaturas vencidas</span><strong>{{ metrics.overdue }}</strong></article>
+  <article class="finance-metric"><span>Pagamentos pendentes</span><strong>{{ metrics.pending_payments }}</strong></article>
+  <article class="finance-metric finance-metric-primary"><span>Recebido neste mês</span><strong>{{ metrics.received_month_cents|brl }}</strong><small>Pagamentos aprovados em BRL no mês atual</small></article>
+  <article class="finance-metric"><span>Total recebido</span><strong>{{ metrics.received_all_cents|brl }}</strong><small>{{ metrics.received_payments }} pagamentos aprovados registrados</small></article>
+</section>
+<p class="finance-note"><strong>Previsão mensal:</strong> indisponível. O sistema não mantém calendário de cobranças futuras; valores previstos não são somados à receita recebida.</p>
+
+<section class="panel">
+  <div class="page-heading"><div><h2>Registrar pagamento manual</h2><p class="muted">Use após confirmar o recebimento fora do sistema. O lançamento não altera o plano, o vencimento ou o acesso do restaurante.</p></div></div>
+  <form class="form-grid finance-payment-form" method="post" action="{{ url_for('admin.record_manual_payment') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Restaurante<select name="restaurant_id" required><option value="">Selecione</option>{% for restaurant in restaurants %}<option value="{{ restaurant.id }}">{{ restaurant.name }}</option>{% endfor %}</select></label>
+    <label>Valor recebido (R$)<input name="amount" type="number" min="0.01" max="21474836.47" step="0.01" inputmode="decimal" required></label>
+    <label>Data do pagamento<input name="paid_on" type="date" value="{{ today.isoformat() }}" required></label>
+    <button class="button" type="submit">Registrar recebimento</button>
+  </form>
+</section>
+
+<section class="panel">
+  <div class="page-heading"><div><h2>Assinaturas e situação dos restaurantes</h2><p class="muted">O valor é o da assinatura registrada mais recente, quando disponível.</p></div></div>
+  <form class="finance-filters" method="get" action="{{ url_for('admin.finance_dashboard') }}">
+    <label>Buscar restaurante<input type="search" name="q" value="{{ search }}" placeholder="Nome ou slug"></label>
+    <label>Plano<select name="plan"><option value="all">Todos</option>{% for plan in plans %}<option value="{{ plan.id }}" {% if plan_filter == plan.id|string %}selected{% endif %}>{{ plan.name }}</option>{% endfor %}</select></label>
+    <label>Situação<select name="status"><option value="all" {% if status_filter == 'all' %}selected{% endif %}>Todas</option><option value="active" {% if status_filter == 'active' %}selected{% endif %}>Ativa</option><option value="pending" {% if status_filter == 'pending' %}selected{% endif %}>Pendente</option><option value="overdue" {% if status_filter == 'overdue' %}selected{% endif %}>Vencida</option><option value="blocked" {% if status_filter == 'blocked' %}selected{% endif %}>Bloqueada</option></select></label>
+    <button class="button secondary small" type="submit">Filtrar</button>
+    <a class="button secondary small" href="{{ url_for('admin.finance_dashboard') }}">Limpar</a>
+  </form>
+  <div class="table-wrap"><table class="finance-table"><thead><tr><th>Restaurante</th><th>Plano</th><th>Situação</th><th>Início registrado</th><th>Valor mensal</th><th>Último pagamento</th><th>Vencimento</th></tr></thead><tbody>
+    {% for row in subscription_rows %}
+    <tr><td><strong>{{ row.restaurant.name }}</strong><br><span class="muted">{{ row.restaurant.slug }}</span></td><td>{{ row.restaurant.plan.name }}</td><td><span class="finance-status finance-status-{{ row.state }}">{{ row.state_label }}</span></td><td>{{ row.subscription.created_at|local_datetime if row.subscription else '—' }}</td><td>{{ row.monthly_amount_cents|brl if row.monthly_amount_cents is not none else 'Indisponível' }}</td><td>{% if row.last_payment %}{{ row.last_payment.approved_at|local_datetime }} · {{ row.last_payment.amount_cents|brl }}{% else %}—{% endif %}</td><td>{{ row.restaurant.subscription_due_date.strftime('%d/%m/%Y') if row.restaurant.subscription_due_date else 'Não definido' }}</td></tr>
+    {% else %}<tr><td colspan="7">Nenhum restaurante corresponde aos filtros.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+
+<section class="panel">
+  <div class="page-heading"><div><h2>Próximos vencimentos</h2><p class="muted">Datas nos próximos 30 dias. O vencimento não bloqueia automaticamente.</p></div></div>
+  <div class="finance-due-list">{% for restaurant in upcoming_due %}<div><strong>{{ restaurant.name }}</strong><span>{{ restaurant.plan.name }}</span><time>{{ restaurant.subscription_due_date.strftime('%d/%m/%Y') }}</time></div>{% else %}<p class="muted">Nenhum vencimento nos próximos 30 dias.</p>{% endfor %}</div>
+</section>
+
+<section class="panel">
+  <div class="page-heading"><div><h2>Receita recebida por mês</h2><p class="muted">Somente pagamentos aprovados em BRL, pela data de aprovação.</p></div></div>
+  <div class="finance-months">{% for month in month_history %}<div><span>{{ month.label }}</span><strong>{{ month.amount_cents|brl }}</strong></div>{% endfor %}</div>
+</section>
+
+<section class="panel">
+  <div class="page-heading"><div><h2>Histórico de pagamentos</h2><p class="muted">Até 200 lançamentos mais recentes. Registros manuais ficam identificados.</p></div></div>
+  <form class="finance-filters" method="get" action="{{ url_for('admin.finance_dashboard') }}">
+    <label>Restaurante<select name="payment_restaurant"><option value="all">Todos</option>{% for restaurant in restaurants %}<option value="{{ restaurant.id }}" {% if selected_restaurant_id == restaurant.id|string %}selected{% endif %}>{{ restaurant.name }}</option>{% endfor %}</select></label>
+    <label>Status<select name="payment_status"><option value="all">Todos</option>{% for status in ['approved','pending','rejected','cancelled','refunded','charged_back'] %}<option value="{{ status }}" {% if selected_payment_status == status %}selected{% endif %}>{{ status }}</option>{% endfor %}</select></label>
+    <button class="button secondary small" type="submit">Filtrar histórico</button>
+  </form>
+  <div class="table-wrap"><table class="finance-table"><thead><tr><th>Restaurante</th><th>Origem</th><th>Valor</th><th>Status</th><th>Data recebida</th><th>Registrado em</th></tr></thead><tbody>
+    {% for payment in payments %}<tr><td>{{ payment.restaurant.name }}</td><td>{{ 'Manual' if not payment.provider_id else 'Provedor de pagamento' }}</td><td>{{ payment.amount_cents|brl }}</td><td><span class="finance-status finance-status-{{ 'active' if payment.status == 'approved' else 'pending' }}">{{ payment.status }}</span></td><td>{{ payment.approved_at|local_datetime if payment.approved_at else '—' }}</td><td>{{ payment.created_at|local_datetime }}</td></tr>{% else %}<tr><td colspan="6">Nenhum pagamento encontrado.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
 {% endblock %}

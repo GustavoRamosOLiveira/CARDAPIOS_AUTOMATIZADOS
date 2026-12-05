@@ -27,10 +27,13 @@
       {% if current_user.is_authenticated %}
         {% if current_user.is_superadmin %}
           <a href="{{ url_for('admin.dashboard') }}">Administração</a>
+          <a href="{{ url_for('admin.landing_editor') }}">Editor da landing page</a>
           <a href="{{ url_for('admin.payment_history') }}">Financeiro</a>
+          <a href="{{ url_for('admin.reviews_overview') }}">Avalia&ccedil;&otilde;es</a>
           <a href="{{ url_for('admin.audit_log') }}">Auditoria</a>
         {% else %}
           <a href="{{ url_for('restaurant.dashboard') }}">Meu painel</a>
+          <a href="{{ url_for('restaurant.reviews') }}">Avalia&ccedil;&otilde;es</a>
           <a href="{{ url_for('billing.plans') }}">Planos</a>
         {% endif %}
         <form method="post" action="{{ url_for('auth.logout') }}" class="inline">

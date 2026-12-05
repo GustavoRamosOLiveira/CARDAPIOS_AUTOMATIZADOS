@@ -1,0 +1,28 @@
+{% set theme = landing.theme %}
+<div class="landing-customized landing-font-{{ theme.font }}{% if theme.shadow %} landing-has-shadow{% endif %}"
+     style="--landing-primary:{{ theme.primary }};--landing-secondary:{{ theme.secondary }};--landing-accent:{{ theme.accent }};--landing-radius:{{ theme.radius }}px;--landing-space:{{ theme.section_spacing }}px">
+  {% for section in landing.sections %}
+  <section class="landing-block landing-{{ section.type }}" aria-label="{{ section.title }}">
+    {% if section.type == 'hero' %}
+      <div class="landing-hero-copy">
+        {% if section.eyebrow %}<p class="eyebrow">{{ section.eyebrow }}</p>{% endif %}
+        <h1>{{ section.title }}</h1><p>{{ section.body }}</p>
+        <div class="home-actions">
+          {% if section.button_label %}<a class="button" href="{{ section.button_url }}">{{ section.button_label }}</a>{% endif %}
+          {% if section.secondary_label %}<a class="button secondary" href="{{ section.secondary_url }}">{{ section.secondary_label }}</a>{% endif %}
+        </div>
+      </div>
+      {% if section.image_url %}<img class="landing-image landing-hero-image" src="{{ section.image_url }}" alt="Imagem de apresentação" loading="lazy">{% endif %}
+    {% else %}
+      {% if section.eyebrow %}<p class="eyebrow">{{ section.eyebrow }}</p>{% endif %}
+      <h2>{{ section.title }}</h2><p>{{ section.body }}</p>
+      {% if section.image_url %}<img class="landing-image" src="{{ section.image_url }}" alt="Imagem da seção {{ section.title }}" loading="lazy">{% endif %}
+      {% if 'items' in section and section['items'] %}<ul class="landing-items">{% for item in section['items'] %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}
+      {% if section.video_url and video_embed_url(section.video_url) %}
+        <div class="landing-video"><iframe src="{{ video_embed_url(section.video_url) }}" title="{{ section.title }}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div>
+      {% endif %}
+      {% if section.button_label %}<a class="button" href="{{ section.button_url }}">{{ section.button_label }}</a>{% endif %}
+    {% endif %}
+  </section>
+  {% endfor %}
+</div>

@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Conheça a plataforma{% endblock %}
+{% block head %}{% if landing %}<link rel="stylesheet" href="{{ url_for('static', filename='landing-editor.css') }}">{% endif %}{% endblock %}
 {% block content %}
+{% if landing %}
+{% include "_landing_sections.html" %}
+{% else %}
 <section class="presentation-hero">
   <p class="eyebrow">Apresentação comercial</p>
   <h1>Um cardápio digital prático para o seu estabelecimento.</h1>
@@ -122,4 +126,5 @@
   <p>Veja as opções disponíveis e consulte os recursos oferecidos em cada plano.</p>
   <a class="button" href="{{ url_for('menu.home') }}#planos">Ver planos atuais</a>
 </section>
+{% endif %}
 {% endblock %}

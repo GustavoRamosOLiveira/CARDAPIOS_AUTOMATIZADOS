@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Editor da landing page{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='landing-editor.css') }}">{% endblock %}
+{% block content %}
+<section class="landing-editor" data-editor>
+  <div class="landing-editor-heading">
+    <div><p class="eyebrow">Super Admin · conteúdo público</p><h1>Editor da landing page</h1>
+      <p class="muted">Personalize a apresentação da plataforma. Os preços dos planos continuam sendo exibidos pela tabela oficial.</p></div>
+    <a class="button secondary" href="{{ url_for('menu.presentation') }}" target="_blank" rel="noopener">Abrir página publicada</a>
+  </div>
+  <div class="landing-editor-status" data-status role="status" aria-live="polite">
+    {% if published %}Há uma versão publicada. Suas alterações são salvas primeiro como rascunho.{% else %}Ainda não há personalização publicada; a página atual continua visível até você publicar.{% endif %}
+  </div>
+  <div class="landing-editor-layout">
+    <div class="landing-editor-controls">
+      <section class="panel editor-panel">
+        <h2>Identidade visual</h2><p class="muted">Escolha as cores, a tipografia e o ritmo da página.</p>
+        <div class="editor-theme-grid">
+          <label>Cor principal<input type="color" data-theme="primary"></label>
+          <label>Cor complementar<input type="color" data-theme="secondary"></label>
+          <label>Cor de destaque<input type="color" data-theme="accent"></label>
+          <label>Tipografia<select data-theme="font"><option value="system">Moderna</option><option value="serif">Clássica</option><option value="rounded">Arredondada</option></select></label>
+          <label>Arredondamento <output data-output="radius"></output><input type="range" min="0" max="40" data-theme="radius"></label>
+          <label>Espaço entre seções <output data-output="section_spacing"></output><input type="range" min="24" max="120" step="4" data-theme="section_spacing"></label>
+          <label class="editor-check"><input type="checkbox" data-theme="shadow"> Usar sombras suaves</label>
+        </div>
+      </section>
+      <section class="panel editor-panel">
+        <div class="section-heading editor-sections-heading"><div><h2>Conteúdo e seções</h2><p class="muted">Edite os textos, inclua imagens e vídeos e organize a sequência.</p></div>
+          <label class="editor-add">Adicionar seção<select data-add-section><option value="">Escolha…</option><option value="hero">Capa</option><option value="features">Benefícios</option><option value="text">Texto e imagem</option><option value="gallery">Imagem</option><option value="video">Vídeo</option><option value="cta">Convite final</option></select></label></div>
+        <div data-sections></div>
+      </section>
+      <div class="landing-editor-actions">
+        <button class="button" type="button" data-action="save">Salvar rascunho</button>
+        <button class="button publish-button" type="button" data-action="publish">Publicar alterações</button>
+        <button class="button secondary" type="button" data-action="cancel">Descartar rascunho</button>
+        <button class="button secondary" type="button" data-action="reset">Restaurar conteúdo padrão</button>
+        <button class="button secondary" type="button" data-action="preview" aria-pressed="false">Pré-visualizar</button>
+      </div>
+    </div>
+    <aside class="landing-preview-wrap" data-preview-wrap hidden>
+      <div class="landing-preview-toolbar"><strong>Prévia do rascunho</strong><button class="button secondary small" type="button" data-preview-close>Fechar prévia</button></div>
+      <div class="landing-preview" data-preview aria-label="Prévia local da página"></div>
+    </aside>
+  </div>
+  <script type="application/json" data-initial>{{ landing|tojson }}</script>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='landing-editor.js') }}" defer></script>{% endblock %}

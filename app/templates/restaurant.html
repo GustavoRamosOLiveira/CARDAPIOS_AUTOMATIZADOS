@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Painel · {{ restaurant.name }}{% endblock %}
 {% block content %}
-<div class="page-heading"><div><p class="eyebrow">{{ restaurant.plan.name }}</p><h1>{{ restaurant.name }}</h1><p class="muted">Cardápio: <span id="menu-link">{{ config['APP_BASE_URL'] }}/{{ restaurant.slug }}</span></p><button id="copy-menu-link" class="button secondary small" type="button" data-url="{{ config['APP_BASE_URL'] }}/{{ restaurant.slug }}">Copiar link</button><span id="copy-status" class="muted" role="status"></span></div><a class="button secondary" target="_blank" rel="noopener" href="{{ url_for('menu.public_menu', slug=restaurant.slug) }}">Visualizar cardápio</a></div>
+<div class="page-heading"><div><p class="eyebrow">{{ restaurant.plan.name }}</p><h1>{{ restaurant.name }}</h1><p class="muted">Cardápio: <span id="menu-link">{{ config['APP_BASE_URL'] }}/{{ restaurant.slug }}</span></p><button id="copy-menu-link" class="button secondary small" type="button" data-url="{{ config['APP_BASE_URL'] }}/{{ restaurant.slug }}">Copiar link</button><span id="copy-status" class="muted" role="status"></span></div><div class="home-actions"><a class="button secondary" href="{{ url_for('restaurant.statistics') }}">Estat&iacute;sticas</a><a class="button secondary" href="{{ url_for('restaurant.reviews') }}">Avalia&ccedil;&otilde;es</a><a class="button secondary" href="{{ url_for('restaurant.commercial_catalog') }}">Combos e adicionais</a>{% if plan_features.get('qr_code') %}<a class="button secondary" href="{{ url_for('restaurant.qr_codes') }}">QR Code</a>{% endif %}<a class="button secondary" target="_blank" rel="noopener" href="{{ url_for('menu.public_menu', slug=restaurant.slug) }}">Visualizar cardápio</a></div></div>
 {% if restaurant.access_override == 'blocked' or not restaurant.is_active %}<div class="notice error">O acesso ao cardápio está bloqueado pelo administrador.</div>{% elif trial_active %}<div class="notice info">Teste gratuito Premium ativo até {{ restaurant.trial_ends_at|local_datetime }}. Depois desse horário, o acesso dependerá da confirmação da assinatura e do pagamento.</div>{% elif not menu_access %}<div class="notice info">O cardápio não é público até que um pagamento seja confirmado ou o administrador conceda cortesia. <a href="{{ url_for('billing.plans') }}">Ver planos</a>.</div>{% endif %}
 <div class="stats"><div class="stat"><span>Produtos</span><strong>{{ counts.products }}{% if restaurant.plan.product_limit %} / {{ restaurant.plan.product_limit }}{% endif %}</strong></div><div class="stat"><span>Categorias</span><strong>{{ counts.categories }}{% if restaurant.plan.category_limit %} / {{ restaurant.plan.category_limit }}{% endif %}</strong></div><div class="stat"><span>Pedidos</span><strong>{{ counts.orders }}</strong></div></div>
 <section class="panel">
@@ -72,13 +72,14 @@
     <button class="button small" type="submit">Adicionar</button>
   </form>
   {% for category in categories %}
-  <div class="row-control">
+  <div class="row-control category-order-item" {% if category.is_active %}data-sort-id="{{ category.id }}"{% endif %} draggable="{{ 'true' if category.is_active else 'false' }}">
     <form method="post" action="{{ url_for('restaurant.update_category', category_id=category.id) }}" class="inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="name" value="{{ category.name }}" required>
       <button class="button secondary small" type="submit">{{ 'Renomear' if category.is_active else 'Salvar nome' }}</button>
     </form>
+    {% if category.is_active %}<div class="sort-actions"><button class="button secondary small" type="button" data-move="up" aria-label="Mover categoria para cima">↑</button><button class="button secondary small" type="button" data-move="down" aria-label="Mover categoria para baixo">↓</button></div>{% endif %}
     {% if category.is_active %}
-    <form method="post" action="{{ url_for('restaurant.delete_category', category_id=category.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">Arquivar</button></form>
+    <form method="post" action="{{ url_for('restaurant.delete_category', category_id=category.id) }}" onsubmit="return confirm('Arquivar esta categoria?');"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">Arquivar</button></form>
     {% else %}
     <form method="post" action="{{ url_for('restaurant.restore_category', category_id=category.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button secondary small">Restaurar</button></form>
     {% endif %}
@@ -97,7 +98,7 @@
   </form>
   {% else %}<p>Cadastre uma categoria antes de criar produtos.</p>{% endif %}
 </section>
-<section class="panel" id="produtos"><div class="page-heading"><h2>Produtos</h2><a class="button secondary" href="{{ url_for('restaurant.menu_import') }}">Importar cardápio</a></div>
+<section class="panel" id="produtos"><div class="page-heading"><h2>Produtos</h2><a class="button secondary" href="{{ url_for('restaurant.organize_menu') }}">Organizar card?pio</a><a class="button secondary" href="{{ url_for('restaurant.menu_import') }}">Importar cardápio</a></div>
 {% for product in products %}
   <details class="record"><summary><strong>{{ product.name }}</strong> · {{ product.price_cents|brl }} · {{ product.category.name }}{% if not product.is_active %} · Arquivado{% endif %}</summary>
     <form method="post" action="{{ url_for('restaurant.update_product', product_id=product.id) }}" class="form-grid compact">
@@ -107,6 +108,7 @@
       <label>Imagem<input name="image_url" type="url" value="{{ product.image_url }}"></label>
       <label class="wide">Descrição<input name="description" value="{{ product.description }}"></label>
       <label class="check"><input type="checkbox" name="is_active" value="yes" {% if product.is_active %}checked{% endif %}> Disponível no cardápio</label>
+      <label class="check"><input type="checkbox" name="is_available" value="yes" {% if product.is_available %}checked{% endif %}> Disponível para venda (desmarque quando esgotar)</label>
       {% if plan_features.get('featured_products') %}<label class="check"><input type="checkbox" name="is_featured" value="yes" {% if product.is_featured %}checked{% endif %}> Destaque</label>{% endif %}
       {% if plan_features.get('availability_schedule') %}<label>Disponível a partir de<input type="datetime-local" name="available_from" value="{{ product.available_from|local_datetime }}"></label><label>Disponível até<input type="datetime-local" name="available_until" value="{{ product.available_until|local_datetime }}"></label>{% endif %}
       <button class="button small" type="submit">Salvar produto</button>
@@ -114,7 +116,9 @@
     {% if plan_features.get('addons') %}<form method="post" action="{{ url_for('restaurant.create_addon', product_id=product.id) }}" class="inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="name" placeholder="Adicional" required><input name="price" type="number" min="0" step="0.01" placeholder="Preço" required><button class="button secondary small">Adicionar adicional</button>
     </form><p class="muted">{% for addon in product.addons %}{{ addon.name }} (+{{ addon.price_cents|brl }}) <form method="post" class="inline" action="{{ url_for('restaurant.delete_addon', addon_id=addon.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">remover</button></form>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
-    {% if product.is_active %}<form method="post" action="{{ url_for('restaurant.delete_product', product_id=product.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">Arquivar produto</button></form>{% else %}<p class="muted">Produto arquivado. Marque “Disponível no cardápio” e salve para restaurá-lo; a categoria também precisa estar ativa.</p>{% endif %}
+    {% if product.is_active %}<form method="post" action="{{ url_for('restaurant.delete_product', product_id=product.id) }}" onsubmit="return confirm('Arquivar este produto?');"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">Arquivar produto</button></form>{% else %}<p class="muted">Produto arquivado. Marque “Disponível no cardápio” e salve para restaurá-lo; a categoria também precisa estar ativa.</p>{% endif %}
+    {% if product.is_active %}<form method="post" action="{{ url_for('restaurant.duplicate_product', product_id=product.id) }}" onsubmit="return confirm('Criar uma c?pia independente deste produto?');"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button secondary small">Duplicar produto</button></form>{% endif %}
+    {% if product.is_available %}<form method="post" action="{{ url_for('restaurant.toggle_product_availability', product_id=product.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button secondary small">Marcar como esgotado</button></form>{% else %}<form method="post" action="{{ url_for('restaurant.toggle_product_availability', product_id=product.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button secondary small">Marcar como disponível</button></form>{% endif %}
   </details>
 {% else %}<p>Nenhum produto cadastrado.</p>{% endfor %}
 {% if products.pages > 1 %}<nav class="pagination" aria-label="Paginação de produtos">
@@ -123,10 +127,11 @@
   {% if products.has_next %}<a href="{{ url_for('restaurant.dashboard', products_page=products.next_num) }}#produtos">Próxima</a>{% endif %}
 </nav>{% endif %}
 </section>
+{% include "_commercial_catalog.html" %}
 <section class="panel appearance-panel" id="aparencia">
   <div class="page-heading">
     <div><p class="eyebrow">Identidade da sua loja</p><h2>Aparência do Cardápio</h2><p class="muted">Escolha um tema e veja a prévia mudar em tempo real.</p></div>
-    {% if plan_features.get('qr_code') %}<a href="{{ url_for('restaurant.qr_code') }}">Baixar QR Code</a>{% endif %}
+    {% if plan_features.get('qr_code') %}<a href="{{ url_for('restaurant.qr_code') }}" download>Baixar QR Code PNG</a>{% endif %}
   </div>
   {% if plan_features.get('custom_colors') %}
   <p class="notice info">Seu plano permite personalizar as cores. O Premium também inclui banner, texto de destaque e estilo avançado dos cards.</p>
@@ -220,10 +225,7 @@
     <a class="button secondary" target="_blank" rel="noopener" href="{{ url_for('menu.public_menu', slug=restaurant.slug) }}">Abrir cardápio publicado</a>
   </div>
 </section>
-{% if plan_features.get('coupons') %}<section class="panel"><h2>Cupons de desconto</h2>
-  <form method="post" action="{{ url_for('restaurant.create_coupon') }}" class="inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="code" placeholder="EXEMPLO" required><input name="discount_percent" type="number" min="1" max="90" placeholder="% desconto" required><input name="expires_at" type="datetime-local" aria-label="Expiração do cupom"><button class="button small">Criar cupom</button></form>
-  {% for coupon in restaurant.coupons %}<p>{{ coupon.code }} · {{ coupon.discount_percent }}% <form method="post" class="inline" action="{{ url_for('restaurant.delete_coupon', coupon_id=coupon.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="link-button danger">Excluir</button></form></p>{% endfor %}
-</section>{% endif %}
+<section class="panel"><h2>Promo??es e cupons</h2><p>Gerencie descontos e banners do card?pio em um s? lugar.</p><a class="button" href="{{ url_for('offers_admin.promotions_page') }}">Abrir promo??es e cupons</a></section>
 <section class="panel" id="pedidos">
   <h2>Pedidos ativos</h2>
   {% for order in active_orders %}
@@ -231,6 +233,8 @@
     <div class="record-head"><div><h3>Pedido #{{ order.id }} &middot; {{ order.status }}</h3><p class="muted">{{ order.created_at|local_datetime }} &middot; {{ order.customer_name }} &middot; {{ order.customer_phone }}</p></div><strong>{{ order.total_cents|brl }}</strong></div>
     <p>{{ 'Entrega' if order.fulfillment == 'delivery' else 'Retirada' }}{% if order.address %} &middot; {{ order.address }}{% endif %}{% if order.delivery_city and order.delivery_neighborhood %} &middot; {{ order.delivery_neighborhood }}, {{ order.delivery_city }}{% endif %}{% if order.fulfillment == 'delivery' %} &middot; Taxa: {{ order.delivery_fee_cents|brl }}{% endif %} &middot; {{ order.payment_method }}</p>
     <ul>{% for item in order.items %}<li>{{ item.quantity }}&times; {{ item.product }} ({{ item.unit_price_cents|brl }} cada){% if item.addons %} &middot; Adicionais: {{ item.addons|join(', ') }}{% endif %}{% if item.note %} &middot; {{ item.note }}{% endif %}</li>{% endfor %}</ul>
+    {% for item in order.items %}{% if item.promotion_name %}<p>Promo&ccedil;&atilde;o aplicada em {{ item.product }}: {{ item.promotion_name }}</p>{% endif %}{% endfor %}
+    <p>Subtotal: {{ order.subtotal_cents|brl }}{% if order.discount_cents %} &middot; Desconto: -{{ order.discount_cents|brl }}{% if order.coupon_code %} ({{ order.coupon_code }}){% endif %}{% endif %}{% if order.delivery_fee_cents %} &middot; Entrega: {{ order.delivery_fee_cents|brl }}{% endif %} &middot; Total: {{ order.total_cents|brl }}</p>
     {% if order.notes %}<p>Observa&ccedil;&otilde;es: {{ order.notes }}</p>{% endif %}
     <form method="post" action="{{ url_for('restaurant.update_order_status', order_id=order.id) }}" class="form-grid">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -253,6 +257,8 @@
     <p>Status: {{ order.status }} &middot; {{ order.customer_phone }}</p>
     <p>{{ 'Entrega' if order.fulfillment == 'delivery' else 'Retirada' }}{% if order.address %} &middot; {{ order.address }}{% endif %}{% if order.delivery_city and order.delivery_neighborhood %} &middot; {{ order.delivery_neighborhood }}, {{ order.delivery_city }}{% endif %}{% if order.fulfillment == 'delivery' %} &middot; Taxa: {{ order.delivery_fee_cents|brl }}{% endif %} &middot; {{ order.payment_method }}</p>
     <ul>{% for item in order.items %}<li>{{ item.quantity }}&times; {{ item.product }} ({{ item.unit_price_cents|brl }} cada){% if item.addons %} &middot; Adicionais: {{ item.addons|join(', ') }}{% endif %}{% if item.note %} &middot; {{ item.note }}{% endif %}</li>{% endfor %}</ul>
+    {% for item in order.items %}{% if item.promotion_name %}<p>Promo&ccedil;&atilde;o aplicada em {{ item.product }}: {{ item.promotion_name }}</p>{% endif %}{% endfor %}
+    <p>Subtotal: {{ order.subtotal_cents|brl }}{% if order.discount_cents %} &middot; Desconto: -{{ order.discount_cents|brl }}{% if order.coupon_code %} ({{ order.coupon_code }}){% endif %}{% endif %}{% if order.delivery_fee_cents %} &middot; Entrega: {{ order.delivery_fee_cents|brl }}{% endif %} &middot; Total: {{ order.total_cents|brl }}</p>
     {% if order.notes %}<p>Observa&ccedil;&otilde;es: {{ order.notes }}</p>{% endif %}
   </details>
   {% else %}<p class="muted">Nenhum pedido conclu&iacute;do ainda.</p>{% endfor %}
@@ -267,4 +273,7 @@
 <script>window.themePresets = {{ themes|tojson }};</script>
 <script src="{{ url_for('static', filename='theme-preview.js') }}" defer></script>
 <script src="{{ url_for('static', filename='dashboard.js') }}" defer></script>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='menu-editor.js') }}" defer></script>
 {% endblock %}
