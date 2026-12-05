@@ -97,14 +97,34 @@ def run_migrations_online():
     connectable = get_engine()
 
     with connectable.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=get_metadata(),
-            **conf_args
-        )
+        sqlite_foreign_keys_disabled = connection.dialect.name == "sqlite"
+        if sqlite_foreign_keys_disabled:
+            connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            connection.commit()
+        try:
+            context.configure(
+                connection=connection,
+                target_metadata=get_metadata(),
+                **conf_args
+            )
 
-        with context.begin_transaction():
-            context.run_migrations()
+            with context.begin_transaction():
+                context.run_migrations()
+
+            if sqlite_foreign_keys_disabled:
+                violations = connection.exec_driver_sql(
+                    "PRAGMA foreign_key_check",
+                ).fetchmany(1)
+                if violations:
+                    raise RuntimeError(
+                        "A migração deixou violações de chave estrangeira no SQLite."
+                    )
+        finally:
+            if sqlite_foreign_keys_disabled:
+                if connection.in_transaction():
+                    connection.rollback()
+                connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+                connection.commit()
 
 
 if context.is_offline_mode():

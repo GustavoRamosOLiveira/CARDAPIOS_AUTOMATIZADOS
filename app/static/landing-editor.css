@@ -1,0 +1,65 @@
+.landing-customized {
+  --landing-primary: #176b52;
+  --landing-secondary: #f4a261;
+  --landing-accent: #f7c948;
+  --landing-radius: 22px;
+  --landing-space: 56px;
+  font-family: system-ui, sans-serif;
+}
+.landing-customized.landing-font-serif, .landing-preview[data-font="serif"] { font-family: Georgia, "Times New Roman", serif; }
+.landing-customized.landing-font-rounded, .landing-preview[data-font="rounded"] { font-family: "Trebuchet MS", Arial, sans-serif; }
+.landing-block { margin: var(--landing-space, 56px) 0; padding: clamp(24px, 5vw, 48px); border-radius: var(--landing-radius, 22px); background: var(--surface, #fff); border: 1px solid var(--line, #e4e9e6); }
+.landing-has-shadow .landing-block, .landing-preview .landing-block { box-shadow: 0 16px 42px rgba(22, 54, 42, .10); }
+.landing-block .eyebrow { color: var(--landing-primary); font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
+.landing-block h1, .landing-block h2 { max-width: 850px; margin: .25em 0 .45em; line-height: 1.08; letter-spacing: -.035em; }
+.landing-block h1 { font-size: clamp(2.25rem, 6vw, 4.5rem); }
+.landing-block h2 { font-size: clamp(1.8rem, 4vw, 3rem); }
+.landing-block > p:not(.eyebrow), .landing-hero-copy > p:not(.eyebrow) { max-width: 760px; color: var(--muted, #59665f); font-size: 1.1rem; line-height: 1.7; }
+.landing-hero { overflow: hidden; position: relative; color: #fff; background: linear-gradient(130deg, var(--landing-primary), var(--landing-secondary)); }
+.landing-hero .eyebrow, .landing-hero > p:not(.eyebrow) { color: rgba(255,255,255,.92); }
+.landing-hero .button { background: var(--landing-accent); color: #222; border-color: transparent; }
+.landing-hero .button.secondary { color: #17231d; background: #fff; }
+.landing-image { display: block; width: min(100%, 900px); max-height: 560px; margin: 26px auto 0; object-fit: cover; border-radius: max(4px, calc(var(--landing-radius, 22px) - 6px)); }
+.landing-hero-image { max-height: 420px; }
+.landing-items { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; padding: 0; list-style: none; }
+.landing-items li { padding: 20px; border-radius: max(4px, calc(var(--landing-radius, 22px) - 6px)); background: color-mix(in srgb, var(--landing-primary) 7%, white); line-height: 1.55; }
+.landing-items li::before { content: "✓"; color: var(--landing-primary); font-weight: 800; margin-right: 9px; }
+.landing-video { position: relative; width: min(100%, 900px); aspect-ratio: 16/9; margin: 28px auto 0; overflow: hidden; border-radius: var(--landing-radius, 22px); background: #141a17; }
+.landing-video iframe { width: 100%; height: 100%; border: 0; }
+.landing-customized .button { border-radius: var(--landing-radius, 22px); background: var(--landing-primary); border-color: var(--landing-primary); }
+.landing-customized .button.secondary { color: var(--landing-primary); background: transparent; }
+.landing-editor { padding-bottom: 60px; }
+.landing-editor-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 22px; margin: 16px 0 24px; }
+.landing-editor-heading h1 { margin: 0 0 8px; }
+.landing-editor-status { padding: 13px 16px; margin: 16px 0; border-radius: 12px; background: #eaf6f0; color: #17563d; }
+.landing-editor-status.is-error { background: #fff0ed; color: #9b2f1e; }
+.landing-editor-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; align-items: start; }
+.landing-editor-controls { min-width: 0; }
+.editor-panel { margin: 18px 0; }
+.editor-panel > h2 { margin: 0; }
+.editor-theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 18px; margin-top: 22px; }
+.editor-theme-grid label, .landing-field { display: grid; gap: 8px; font-weight: 650; }
+.editor-theme-grid input[type="color"] { width: 100%; height: 44px; padding: 4px; }
+.editor-theme-grid input[type="range"] { width: 100%; }
+.editor-theme-grid output { color: var(--muted); font-size: .9rem; }
+.editor-check { display: flex !important; align-items: center; gap: 10px !important; }
+.editor-sections-heading { align-items: end; gap: 18px; }
+.editor-sections-heading h2 { margin-bottom: 5px; }
+.editor-add { display: grid; gap: 6px; min-width: 190px; font-weight: 650; }
+.landing-section-card { min-width: 0; margin: 22px 0; padding: 20px; border: 1px solid var(--line); border-radius: 14px; }
+.landing-section-card legend { padding: 0 8px; font-weight: 800; color: var(--primary, #176b52); }
+.landing-section-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+.landing-field { margin: 14px 0; }
+.landing-field input, .landing-field textarea { width: 100%; }
+.landing-upload-label { display: grid; gap: 8px; margin-top: 10px; color: var(--muted); font-size: .9rem; }
+.landing-editor-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 24px 0; }
+.publish-button { background: #bd4d23; border-color: #bd4d23; }
+.landing-preview-wrap { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; padding: 14px; border: 1px solid var(--line); border-radius: 18px; background: #f5f7f5; }
+.landing-preview-wrap[hidden] { display: none; }
+.landing-preview-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 4px 4px 14px; }
+.landing-preview { --landing-primary: #176b52; --landing-secondary: #f4a261; --landing-accent: #f7c948; --landing-radius: 22px; --landing-space: 18px; padding: 10px; border-radius: 14px; background: #fff; }
+.landing-preview .landing-block { margin: 16px 0; padding: clamp(18px, 3vw, 30px); }
+.landing-preview .landing-block h1 { font-size: clamp(1.8rem, 4vw, 3rem); }
+.landing-preview .landing-block h2 { font-size: clamp(1.4rem, 3vw, 2rem); }
+@media (min-width: 1180px) { .landing-editor-layout:has(.landing-preview-wrap:not([hidden])) { grid-template-columns: minmax(0, 1fr) minmax(360px, .8fr); } }
+@media (max-width: 700px) { .landing-editor-heading, .editor-sections-heading { display: grid; } .landing-editor-heading > .button { justify-self: start; } .editor-add { width: 100%; } .landing-section-card { padding: 14px; } .landing-editor-actions > .button { flex: 1 1 100%; } }

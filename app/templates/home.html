@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Cardápios digitais para restaurantes{% endblock %}
+{% block head %}{% if landing %}<link rel="stylesheet" href="{{ url_for('static', filename='landing-editor.css') }}">{% endif %}{% endblock %}
 {% block content %}
+{% if landing %}
+{% include "_landing_sections.html" %}
+{% else %}
 <section class="home-hero">
   <p class="eyebrow">Plataforma para restaurantes</p>
   <h1>Seu cardápio digital.<br>Seu canal direto de pedidos.</h1>
@@ -10,6 +14,7 @@
     <a class="button secondary" href="{{ url_for('auth.login') }}">Acessar painel</a>
   </div>
 </section>
+{% endif %}
 <h2 id="planos">Planos mensais</h2>
 <div class="plan-grid">
 {% for plan in plans %}

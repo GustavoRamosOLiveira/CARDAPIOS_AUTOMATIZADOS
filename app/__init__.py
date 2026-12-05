@@ -114,10 +114,12 @@ def create_app(test_config=None):
     from .billing import bp as billing_bp
     from .menu import bp as menu_bp
     from .restaurant import bp as restaurant_bp
+    from .offers_admin import bp as offers_admin_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp, url_prefix="/admin")
     app.register_blueprint(restaurant_bp, url_prefix="/painel")
+    app.register_blueprint(offers_admin_bp, url_prefix="/painel")
     app.register_blueprint(menu_bp)
     app.register_blueprint(billing_bp, url_prefix="/cobranca")
 

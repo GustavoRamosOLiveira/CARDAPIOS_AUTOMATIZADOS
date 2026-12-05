@@ -1,0 +1,16 @@
+.review-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 18px 0; }
+.review-counts > div { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 16px 18px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
+.review-counts strong { font-size: 1.5rem; }
+.review-admin-filters { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+.review-admin-filters label { display: grid; flex: 1; min-width: 160px; gap: 6px; }
+.review-admin-list { display: grid; gap: 12px; }
+.review-admin-card { padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.review-admin-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.review-admin-heading > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.review-admin-card blockquote { margin: 10px 0; padding: 11px 14px; border-left: 3px solid var(--primary); color: var(--text); background: var(--surface-muted, #f5f7f9); white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-admin-status { display: inline-flex; border-radius: 999px; padding: 5px 10px; font-size: .82rem; font-weight: 700; white-space: nowrap; }
+.review-admin-status-pending { color: #805508; background: #fff1cc; }
+.review-admin-status-published { color: #116149; background: #e0f5ec; }
+.review-admin-status-hidden { color: #6c3c76; background: #f1e6f4; }
+.review-admin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+@media (max-width: 600px) { .review-counts { grid-template-columns: 1fr; gap: 8px; } .review-admin-filters > * { width: 100%; } .review-admin-heading { align-items: flex-start; flex-direction: column; } }

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Estatísticas · {{ restaurant.name }}{% endblock %}
+{% block content %}
+<main class="analytics-page">
+  <header class="page-heading"><div><p class="eyebrow">Desempenho do cardápio</p><h1>Estatísticas</h1><p class="muted">Interações observadas no cardápio público.</p></div><a class="button secondary" href="{{ url_for('restaurant.dashboard') }}">Voltar ao painel</a></header>
+  <nav class="analytics-period" aria-label="Período"><a class="button {{ 'active' if stats.days == 7 else 'secondary' }}" href="{{ url_for('restaurant.statistics', period=7) }}">Últimos 7 dias</a><a class="button {{ 'active' if stats.days == 30 else 'secondary' }}" href="{{ url_for('restaurant.statistics', period=30) }}">Últimos 30 dias</a></nav>
+  <section class="analytics-kpis" aria-label="Resumo">
+    <article class="analytics-kpi"><span>Visualizações totais</span><strong>{{ stats.total_views }}</strong><small>Desde o início do acompanhamento</small></article>
+    <article class="analytics-kpi"><span>Visualizações recentes</span><strong>{{ stats.recent_views }}</strong><small>Últimos {{ stats.days }} dias</small></article>
+    <article class="analytics-kpi"><span>Comparação ao período anterior</span><strong>{% if stats.comparison_percent is none %}Sem base{% elif stats.comparison_percent > 0 %}+{{ stats.comparison_percent }}%{% else %}{{ stats.comparison_percent }}%{% endif %}</strong><small>{{ stats.previous_views }} visualizações no período anterior</small></article>
+    <article class="analytics-kpi"><span>Produtos disponíveis</span><strong>{{ stats.available_count }}</strong><small>{{ stats.sold_out_count }} esgotados</small></article>
+    <article class="analytics-kpi"><span>Produtos e combos cadastrados</span><strong>{{ stats.catalog_count }}</strong><small>{{ stats.product_count }} produtos · {{ stats.combo_count }} combos</small></article>
+  </section>
+  <section class="panel analytics-panel"><div class="page-heading"><div><h2>Visualizações por dia</h2><p class="muted">Uma visualização por navegador a cada 30 minutos.</p></div><strong>{{ stats.recent_views }} no período</strong></div>
+    <div class="analytics-chart" role="img" aria-label="Visualizações diárias no período selecionado">
+      {% set max_views = stats.daily|map(attribute='views')|max %}
+      {% for item in stats.daily %}<div class="analytics-bar-column" title="{{ item.label }}: {{ item.views }} visualizações"><span>{{ item.views }}</span><div class="analytics-bar" style="--bar-height:{{ (item.views * 100 / max_views) if max_views else 0 }}%"></div><small>{{ item.label }}</small></div>{% endfor %}
+    </div>
+  </section>
+  <div class="analytics-rankings">
+    <section class="panel analytics-panel"><h2>Produtos mais visualizados</h2><p class="muted">Visualizações identificadas quando o produto aparece na tela.</p>
+      {% for item in stats.product_views %}<div class="analytics-row">{% if item.image_url %}<img src="{{ item.image_url }}" alt="" loading="lazy">{% endif %}<span><b>{{ loop.index }}. {{ item.name }}</b><small>{{ item.events }} visualizações</small></span></div>{% else %}<p class="muted">Ainda não há visualizações de produtos neste período.</p>{% endfor %}
+    </section>
+    <section class="panel analytics-panel"><h2>Mais adicionados ao carrinho</h2><p class="muted">Adições registradas no navegador; não representam pedidos confirmados.</p>
+      {% for item in stats.cart_adds %}<div class="analytics-row">{% if item.image_url %}<img src="{{ item.image_url }}" alt="" loading="lazy">{% endif %}<span><b>{{ loop.index }}. {{ item.name }}</b><small>{{ item.events }} adições</small></span></div>{% else %}<p class="muted">Ainda não há adições ao carrinho neste período.</p>{% endfor %}
+    </section>
+    <section class="panel analytics-panel"><h2>Categorias mais acessadas</h2><p class="muted">Acessos registrados ao tocar ou clicar na categoria.</p>
+      {% for item in stats.categories %}<div class="analytics-row analytics-category"><span><b>{{ loop.index }}. {{ item.name }}</b><small>{{ item.events }} acessos</small></span><strong>{{ item.share }}%</strong></div>{% else %}<p class="muted">Ainda não há interações com categorias neste período.</p>{% endfor %}
+    </section>
+  </div>
+  <p class="analytics-footnote">Os dados começam a ser coletados após a ativação desta versão. Pedidos e dados pessoais não são usados nestes indicadores. A comparação não é exibida quando o período anterior não tem visualizações.</p>
+</main>
+{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='statistics.css') }}">{% endblock %}

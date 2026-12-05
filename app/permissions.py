@@ -1,10 +1,84 @@
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from sqlalchemy import or_
 
 from flask import abort, render_template
 from flask_login import current_user, login_required
 
-from .models import Plan
+from .models import (
+    AddonGroup,
+    Category,
+    Coupon,
+    Combo,
+    DeliveryCity,
+    DeliveryNeighborhood,
+    Order,
+    Payment,
+    Plan,
+    Product,
+    ProductAddon,
+    ProductReview,
+    Promotion,
+    PromotionBanner,
+    Restaurant,
+    Subscription,
+)
+
+_RESTAURANT_SCOPED_MODELS = {
+    Category,
+    AddonGroup,
+    Combo,
+    Coupon,
+    DeliveryCity,
+    Order,
+    Payment,
+    Product,
+    ProductReview,
+    Promotion,
+    PromotionBanner,
+    Restaurant,
+    Subscription,
+}
+
+
+def get_current_restaurant():
+    if (
+        not current_user.is_authenticated
+        or not current_user.is_active
+        or current_user.is_superadmin
+        or current_user.role != "restaurant"
+        or not current_user.restaurant_id
+        or not current_user.restaurant
+    ):
+        abort(403)
+    return current_user.restaurant
+
+
+def restaurant_query(model, restaurant_id=None):
+    if restaurant_id is None:
+        restaurant_id = get_current_restaurant().id
+    if model is ProductAddon:
+        return ProductAddon.query.outerjoin(Product).outerjoin(
+            AddonGroup, ProductAddon.group_id == AddonGroup.id,
+        ).filter(
+            or_(Product.restaurant_id == restaurant_id,
+                AddonGroup.restaurant_id == restaurant_id),
+        )
+    if model is DeliveryNeighborhood:
+        return DeliveryNeighborhood.query.join(DeliveryCity).filter(
+            DeliveryCity.restaurant_id == restaurant_id,
+        )
+    if model not in _RESTAURANT_SCOPED_MODELS:
+        raise TypeError(f"{model.__name__} is not a restaurant-scoped model.")
+    if model is Restaurant:
+        return Restaurant.query.filter(Restaurant.id == restaurant_id)
+    return model.query.filter(model.restaurant_id == restaurant_id)
+
+
+def restaurant_record_or_404(model, record_id, restaurant_id=None):
+    return restaurant_query(model, restaurant_id).filter(
+        model.id == record_id,
+    ).first_or_404()
 
 
 def plan_features(restaurant):
@@ -76,11 +150,10 @@ def require_restaurant(view):
     @wraps(view)
     @login_required
     def wrapped(*args, **kwargs):
-        if current_user.is_superadmin or not current_user.restaurant_id or not current_user.restaurant:
+        restaurant = get_current_restaurant()
+        if not restaurant.is_active:
             abort(403)
-        if not current_user.restaurant.is_active:
-            abort(403)
-        if current_user.restaurant.access_override == "blocked":
+        if restaurant.access_override == "blocked":
             return render_template(
                 "service_unavailable.html",
                 blocked_panel=True,

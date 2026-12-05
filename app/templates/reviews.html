@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Avaliações · {{ restaurant.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='review-admin.css') }}">{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">Painel do restaurante</p><h1>Avaliações</h1><p class="muted">Modere comentários recebidos para o seu cardápio.</p></div><a class="button secondary" href="{{ url_for('restaurant.dashboard') }}">Voltar ao painel</a></div>
+<section class="review-counts" aria-label="Quantidade de avaliações"><div><span>Pendentes</span><strong>{{ counts.pending }}</strong></div><div><span>Publicadas</span><strong>{{ counts.published }}</strong></div><div><span>Ocultadas</span><strong>{{ counts.hidden }}</strong></div></section>
+<section class="panel">
+  <form class="review-admin-filters" method="get" action="{{ url_for('restaurant.reviews') }}">
+    <label>Situação<select name="status"><option value="all" {% if status_filter == 'all' %}selected{% endif %}>Todas</option><option value="pending" {% if status_filter == 'pending' %}selected{% endif %}>Pendentes</option><option value="published" {% if status_filter == 'published' %}selected{% endif %}>Publicadas</option><option value="hidden" {% if status_filter == 'hidden' %}selected{% endif %}>Ocultadas</option></select></label>
+    <label>Nota<select name="rating"><option value="all" {% if rating_filter == 'all' %}selected{% endif %}>Todas</option>{% for value in range(5, 0, -1) %}<option value="{{ value }}" {% if rating_filter == value|string %}selected{% endif %}>{{ value }} estrela(s)</option>{% endfor %}</select></label>
+    <button class="button secondary small" type="submit">Filtrar</button><a class="button secondary small" href="{{ url_for('restaurant.reviews') }}">Limpar</a>
+  </form>
+  <div class="review-admin-list">
+    {% for review in reviews %}
+    <article class="review-admin-card">
+      <div class="review-admin-heading"><div><strong>{{ review.product.name }}</strong><span class="review-stars" aria-label="{{ review.rating }} de 5 estrelas">{{ '★' * review.rating }}</span></div><span class="review-admin-status review-admin-status-{{ review.status }}">{{ {'pending':'Pendente','published':'Publicada','hidden':'Ocultada'}[review.status] }}</span></div>
+      <p class="muted">{{ review.created_at.strftime('%d/%m/%Y %H:%M') }} · Nota {{ review.rating }}/5</p>
+      {% if review.comment %}<blockquote>{{ review.comment }}</blockquote>{% else %}<p class="muted">Sem comentário.</p>{% endif %}
+      <div class="review-admin-actions">
+        {% if review.status != 'published' %}<form method="post" action="{{ url_for('restaurant.moderate_review', review_id=review.id, status=status_filter, rating=rating_filter) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="status" value="published"><button class="button small" type="submit">{{ 'Reativar' if review.status == 'hidden' else 'Publicar' }}</button></form>{% endif %}
+        {% if review.status != 'hidden' %}<form method="post" action="{{ url_for('restaurant.moderate_review', review_id=review.id, status=status_filter, rating=rating_filter) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="status" value="hidden"><button class="button secondary small" type="submit">Ocultar</button></form>{% endif %}
+      </div>
+    </article>
+    {% else %}<p class="muted">Nenhuma avaliação para os filtros selecionados.</p>{% endfor %}
+  </div>
+  <p class="muted">A lista mostra até 300 avaliações mais recentes. As avaliações não são identificadas como verificadas por pedido.</p>
+</section>
+{% endblock %}

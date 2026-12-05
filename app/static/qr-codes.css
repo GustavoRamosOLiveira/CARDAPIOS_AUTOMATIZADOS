@@ -1,0 +1,30 @@
+.qr-page-heading { align-items: center; }
+.qr-layout { display: grid; grid-template-columns: minmax(280px, .8fr) minmax(320px, 1.2fr); gap: 20px; align-items: start; }
+.qr-main-card { display: grid; justify-items: center; text-align: center; padding: clamp(20px, 4vw, 36px); }
+.qr-brand { display: grid; justify-items: center; }
+.qr-brand h2 { margin: 12px 0 0; overflow-wrap: anywhere; }
+.qr-brand p { margin: 3px 0 8px; }
+.qr-brand img { width: 82px; height: 82px; object-fit: contain; border-radius: 12px; }
+.qr-image { display: block; width: min(100%, 340px); height: auto; aspect-ratio: 1; image-rendering: pixelated; background: #fff; padding: 12px; }
+.qr-url { max-width: 100%; overflow-wrap: anywhere; font-size: .88rem; }
+.qr-note { max-width: 34rem; font-size: .9rem; }
+.qr-table-panel textarea { display: block; width: 100%; min-height: 130px; margin-top: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; font: inherit; resize: vertical; }
+.qr-form-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.qr-results { margin-top: 26px; }
+.qr-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 16px; }
+.qr-table-card { display: grid; justify-items: center; text-align: center; min-width: 0; }
+.qr-table-card h3 { overflow-wrap: anywhere; }
+.qr-table-card .qr-table-logo { width: 56px; height: 56px; object-fit: contain; }
+.qr-table-card img { width: min(100%, 240px); height: auto; aspect-ratio: 1; image-rendering: pixelated; background: #fff; }
+.qr-table-card p { max-width: 100%; overflow-wrap: anywhere; font-size: .82rem; }
+@media (max-width: 760px) {
+  .qr-layout { grid-template-columns: minmax(0, 1fr); }
+  .qr-page-heading { display: grid; }
+  .qr-form-actions > .button { flex: 1 1 100%; }
+}
+@media print {
+  .topbar, .footer, .qr-table-panel, .qr-results, .qr-page-heading > a, .qr-main-card > a, .qr-note { display: none !important; }
+  .container { max-width: none; padding: 0; }
+  .qr-layout { display: block; }
+  .qr-main-card { border: 0; box-shadow: none; }
+}

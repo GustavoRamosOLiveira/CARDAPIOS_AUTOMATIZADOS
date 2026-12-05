@@ -15,42 +15,72 @@
 {% if not restaurant.phone %}<div class="notice info">Este restaurante ainda não configurou o WhatsApp para receber pedidos.</div>{% endif %}
 <section class="menu-toolbar">
   <label class="search-label">Pesquisar produtos<input id="product-search" type="search" placeholder="O que você está procurando?"></label>
-  <nav class="category-nav">{% for category in categories %}<a href="#categoria-{{ category.id }}">{{ category.name }}</a>{% endfor %}</nav>
+  <nav class="category-nav">{% for category in categories %}<a href="#categoria-{{ category.id }}" data-analytics-category-id="{{ category.id }}">{{ category.name }}</a>{% endfor %}</nav>
 </section>
-{% if has_feature(restaurant, 'banners') and theme.get('banner_url') %}<div class="banner-callout">Oferta especial · Faça seu pedido diretamente pelo WhatsApp.</div>{% endif %}
+{% for banner in promotion_banners %}<section class="promotion-banner">{% if banner.action_url %}<a href="{{ banner.action_url }}" {% if banner.action_url.startswith('http') %}target="_blank" rel="noopener noreferrer"{% endif %}>{% endif %}<img src="{{ banner.image_url }}" alt="{{ banner.title }}" loading="lazy"><div><h2>{{ banner.title }}</h2>{% if banner.description %}<p>{{ banner.description }}</p>{% endif %}</div>{% if banner.action_url %}</a>{% endif %}</section>{% endfor %}
 {% for category in categories %}
 <section class="menu-section" id="categoria-{{ category.id }}">
   <h2>{{ category.name }}</h2>
   <div class="product-grid">
   {% for product in products if product.category_id == category.id %}
-    <article class="product-card" data-search="{{ (product.name ~ ' ' ~ product.description)|lower }}">
+    <article class="product-card" id="produto-{{ product.id }}" data-search="{{ (product.name ~ ' ' ~ product.description)|lower }}" data-analytics-product-id="{{ product.id }}">
       {% if product.image_url %}<img class="product-image" src="{{ product.image_url }}" alt="{{ product.name }}" loading="lazy">{% else %}<div class="product-image-placeholder" aria-hidden="true"><span>{{ restaurant.name[:1] }}</span></div>{% endif %}
       <div class="product-content">
-        <div class="product-title"><h3>{{ product.name }}</h3>{% if product.is_featured and has_feature(restaurant, 'featured_products') %}<span class="badge">Destaque</span>{% endif %}</div>
-        <p>{{ product.description }}</p><strong class="price">{{ product.price_cents|brl }}</strong>
+        <div class="product-title"><h3>{{ product.name }}</h3>{% if not product.is_available %}<span class="badge sold-out">Esgotado</span>{% elif product.is_featured and has_feature(restaurant, 'featured_products') %}<span class="badge">Destaque</span>{% endif %}</div>
+        <p>{{ product.description }}</p>{% if promotion_prices.get(product.id) %}<del class="muted">{{ product.price_cents|brl }}</del><strong class="price">{{ promotion_prices[product.id][0]|brl }}</strong><span class="badge">{{ promotion_prices[product.id][1].name }}</span>{% else %}<strong class="price">{{ product.price_cents|brl }}</strong>{% endif %}
+        {% set review_summary = review_summaries.get(product.id) %}
+        <details class="product-reviews">
+          <summary aria-label="Avaliações de {{ product.name }}">
+            {% if review_summary %}<span class="review-stars" aria-label="Média {{ review_summary.average }} de 5">★ {{ review_summary.average }}</span><span>{{ review_summary.count }} avaliação(ões)</span>{% else %}<span>Sem avaliações</span>{% endif %}
+            <span class="review-action">Ver e avaliar</span>
+          </summary>
+          <div class="review-panel">
+            <h4>Avaliações de {{ product.name }}</h4>
+            {% for review in review_comments.get(product.id, []) %}<article class="public-review"><div aria-label="{{ review.rating }} de 5 estrelas"><span class="review-stars">{{ '★' * review.rating }}</span><span class="muted"> {{ review.created_at.strftime('%d/%m/%Y') }}</span></div><p>{{ review.comment }}</p></article>{% else %}<p class="muted">Ainda não há comentários publicados para este produto.</p>{% endfor %}
+            <p class="review-disclaimer">As avaliações são enviadas sem conta e passam por moderação. Não são identificadas como verificadas por pedido.</p>
+            <form method="post" action="{{ url_for('menu.submit_product_review', slug=restaurant.slug, product_id=product.id) }}" class="review-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <label>Sua nota<select name="rating" required><option value="">Selecione</option>{% for rating in range(5, 0, -1) %}<option value="{{ rating }}">{{ rating }} estrela(s)</option>{% endfor %}</select></label>
+              <label>Comentário opcional<textarea name="comment" maxlength="500" rows="3" placeholder="Conte o que achou"></textarea></label>
+              <button class="button secondary small" type="submit">Enviar avaliação</button>
+            </form>
+          </div>
+        </details>
         {% if has_feature(restaurant, 'addons') and product.addons %}
         <fieldset class="addon-list"><legend>Adicionais</legend>{% for addon in product.addons if addon.is_active %}<label><input type="checkbox" class="addon-choice" value="{{ addon.id }}"> {{ addon.name }} (+ {{ addon.price_cents|brl }})</label>{% endfor %}</fieldset>
         {% endif %}
+        {% if has_feature(restaurant, 'addons') %}{% for group in product.addon_groups if group.is_active %}<fieldset class="addon-list addon-group" data-group-id="{{ group.id }}" data-min="{{ group.min_choices }}" data-max="{{ group.max_choices }}"><legend>{{ group.name }}{% if group.min_choices %} · obrigatório ({{ group.min_choices }} a {{ group.max_choices }}){% else %} · escolha até {{ group.max_choices }}{% endif %}</legend>{% if group.description %}<p>{{ group.description }}</p>{% endif %}{% for addon in group.options if addon.is_active %}<label><input type="checkbox" class="addon-choice" value="{{ addon.id }}"> {{ addon.name }} (+ {{ addon.price_cents|brl }})</label>{% endfor %}</fieldset>{% endfor %}{% endif %}
         <label class="product-note">Observação<input type="text" class="product-note-input" maxlength="250" placeholder="Ex.: sem cebola"></label>
-        <button type="button" class="button add-product" data-product-id="{{ product.id }}" {% if not restaurant.phone %}disabled{% endif %}>Adicionar ao carrinho</button>
+        <button type="button" class="button add-product" data-product-id="{{ product.id }}" {% if not restaurant.phone or not product.is_available %}disabled{% endif %}>{{ 'Esgotado' if not product.is_available else 'Adicionar ao carrinho' }}</button>
       </div>
     </article>
   {% endfor %}
   </div>
+  {% for combo in combos if combo.category_id == category.id %}
+    <article class="product-card combo-card" data-search="{{ (combo.name ~ ' ' ~ combo.description)|lower }}">
+      {% if combo.image_url %}<img class="product-image" src="{{ combo.image_url }}" alt="{{ combo.name }}" loading="lazy">{% else %}<div class="product-image-placeholder" aria-hidden="true"><span>Combo</span></div>{% endif %}
+      <div class="product-content"><div class="product-title"><h3>{{ combo.name }}</h3><span class="badge combo-badge">Combo</span>{% if not combo.available_for_order %}<span class="badge sold-out">Esgotado</span>{% endif %}</div><p>{{ combo.description }}</p>{% if combo_prices.get(combo.id) %}<del class="muted">{{ combo.price_cents|brl }}</del><strong class="price">{{ combo_prices[combo.id][0]|brl }}</strong><span class="badge">{{ combo_prices[combo.id][1].name }}</span>{% else %}{% if combo.reference_price_cents %}<del class="muted">{{ combo.reference_price_cents|brl }}</del>{% endif %}<strong class="price">{{ combo.price_cents|brl }}</strong>{% endif %}
+      <ul>{% for component in combo.components %}<li>{{ component.quantity }} × {{ component.product.name }}</li>{% endfor %}</ul><label class="product-note">Observação<input type="text" class="product-note-input" maxlength="250"></label><button type="button" class="button add-product" data-combo-id="{{ combo.id }}" {% if not restaurant.phone or not combo.available_for_order %}disabled{% endif %}>{{ 'Esgotado' if not combo.available_for_order else 'Adicionar combo' }}</button></div>
+    </article>
+  {% endfor %}
 </section>
 {% endfor %}
 {% if has_feature(restaurant, 'coupons') %}<p class="muted">Possui cupom? Informe-o na finalização do pedido.</p>{% endif %}
 <button id="open-cart" class="floating-cart" type="button">Carrinho <span id="cart-count">0</span> · <span id="cart-total">R$ 0,00</span></button>
 <dialog id="cart-dialog" class="cart-dialog">
   <form method="dialog" class="dialog-close"><button class="link-button" aria-label="Fechar">Fechar</button></form>
-  <h2>Seu pedido</h2><div id="cart-items"></div>
+  <div class="checkout-heading"><div><p class="eyebrow">Confira antes de enviar</p><h2>Seu pedido</h2></div><p class="muted">Os valores finais são confirmados pelo servidor.</p></div>
+  <div class="checkout-columns">
+  <section class="checkout-order-summary" aria-label="Resumo do pedido"><h3>Itens do pedido</h3><div id="cart-items"></div>
   <p id="cart-empty" class="muted">Seu carrinho está vazio.</p>
   <button id="refresh-quote" class="button secondary small" type="button">Atualizar total no servidor</button>
-  <p id="delivery-fee-line" class="muted">{% if has_feature(restaurant, 'delivery') %}{% if delivery_cities %}Selecione cidade e bairro para calcular a entrega.{% else %}Entrega indisponível: o restaurante ainda não cadastrou cidades.{% endif %}{% else %}Entrega: R$ 0,00{% endif %}</p>
-  <p class="cart-total-line">Total: <strong id="checkout-total">R$ 0,00</strong></p>
+  <dl class="checkout-totals"><div><dt>Subtotal</dt><dd id="cart-subtotal-line">R$ 0,00</dd></div><div id="cart-promotion-line" hidden><dt>Promoções</dt><dd></dd></div><div id="cart-discount-line" hidden><dt>Desconto do cupom</dt><dd></dd></div><div><dt id="delivery-fee-label">Entrega</dt><dd id="delivery-fee-line">{% if has_feature(restaurant, 'delivery') %}{% if delivery_cities %}Selecione cidade e bairro para calcular a entrega.{% else %}Entrega indisponível: o restaurante ainda não cadastrou cidades.{% endif %}{% else %}R$ 0,00{% endif %}</dd></div><div class="checkout-grand-total"><dt>Total</dt><dd id="checkout-total">R$ 0,00</dd></div></dl>
+  </section>
+  <section class="checkout-form-panel"><h3>Como podemos atender?</h3>
+  <p class="muted checkout-note">Endereço só será solicitado para pedidos de entrega.</p>
   <form id="checkout-form" class="stack">
-    <label>Seu nome<input name="customer_name" maxlength="120" required></label>
-    <label>Telefone com DDD<input name="customer_phone" type="tel" required></label>
+    <label>Seu nome<input name="customer_name" maxlength="120" autocomplete="name" required></label>
+    <label>Telefone com DDD<input name="customer_phone" type="tel" inputmode="tel" autocomplete="tel" required></label>
     <label>Receber pedido<select name="fulfillment" id="fulfillment"><option value="delivery">Entrega</option>{% if has_feature(restaurant, 'pickup') %}<option value="pickup">Retirada</option>{% endif %}</select></label>
     {% if has_feature(restaurant, 'delivery') %}
     <div id="delivery-location-fields" class="form-grid">
@@ -58,14 +88,15 @@
       <label>Bairro<select id="delivery-neighborhood" name="delivery_neighborhood_id" required disabled><option value="">Selecione primeiro a cidade</option></select></label>
     </div>
     {% endif %}
-    <label id="address-field">Endereço de entrega<input name="address" maxlength="250"></label>
+    <fieldset id="address-fields" class="delivery-address-fields"><legend>Endereço de entrega</legend><label>Rua<input name="street" maxlength="120" autocomplete="address-line1"></label><label>Número<input name="number" maxlength="20"></label><label>Complemento (opcional)<input name="complement" maxlength="80" autocomplete="address-line2"></label><label>Ponto de referência (opcional)<input name="reference" maxlength="80"></label></fieldset>
     <label>Forma de pagamento<select name="payment_method" required><option value="Pix">Pix</option><option value="Dinheiro">Dinheiro</option><option value="Cartão de crédito">Cartão de crédito</option><option value="Cartão de débito">Cartão de débito</option></select></label>
-    {% if has_feature(restaurant, 'coupons') %}<label>Cupom de desconto<input name="coupon_code" maxlength="40"></label>{% endif %}
+    {% if has_feature(restaurant, 'coupons') %}<label>Cupom de desconto<input name="coupon_code" maxlength="40" autocomplete="off"></label><button id="apply-coupon" class="button secondary small" type="button">Aplicar cupom</button><button id="remove-coupon" class="link-button" type="button">Remover cupom</button>{% endif %}
     <label>Observações do pedido<input name="notes" maxlength="500"></label>
     <p id="checkout-error" class="notice error" hidden></p>
-    <button id="submit-order" class="button" type="submit">Finalizar pelo WhatsApp</button>
+    <button id="submit-order" class="button" type="submit">Registrar pedido e abrir WhatsApp</button>
     <a id="checkout-whatsapp-link" class="button secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Abrir WhatsApp</a>
   </form>
+  </section></div>
 </dialog>
 </div>
 {% endblock %}
@@ -73,10 +104,10 @@
 <script>
 window.menuConfig = {
   restaurantSlug: {{ restaurant.slug|tojson }},
+  csrfToken: {{ csrf_token()|tojson }},
   deliveryRatesEnabled: {{ has_feature(restaurant, 'delivery')|tojson }},
   products: {{ products|map(attribute='id')|list|tojson }},
-  csrfToken: {{ csrf_token()|tojson }}
 };
 </script>
-<script src="{{ url_for('static', filename='menu.js') }}" defer></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='promotions.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='checkout.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='reviews.css') }}"><script src="{{ url_for('static', filename='menu.js') }}" defer></script>
 {% endblock %}

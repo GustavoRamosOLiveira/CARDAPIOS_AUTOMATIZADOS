@@ -3,7 +3,9 @@
 {% block content %}
 <div class="page-heading">
   <div><p class="eyebrow">Controle da plataforma</p><h1>Administração</h1></div>
-  <a class="button secondary" href="{{ url_for('admin.payment_history') }}">Pagamentos e assinaturas</a>
+  <a class="button secondary" href="{{ url_for('admin.finance_dashboard') }}">Financeiro</a>
+  <a class="button secondary" href="{{ url_for('admin.reviews_overview') }}">Avalia&ccedil;&otilde;es</a>
+  <a class="button" href="{{ url_for('admin.landing_editor') }}">Editar landing page</a>
 </div>
 <div class="stats">
   <div class="stat"><span>Parceiros</span><strong>{{ counts.partners }}</strong></div>

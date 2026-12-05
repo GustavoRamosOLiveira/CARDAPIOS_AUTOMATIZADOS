@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Avaliações da plataforma · Super Admin{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='review-admin.css') }}">{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">Super Admin</p><h1>Avaliações</h1><p class="muted">Visão geral somente para consulta. Comentários e notas, sem dados pessoais.</p></div><a class="button secondary" href="{{ url_for('admin.dashboard') }}">Voltar à administração</a></div>
+<section class="panel">
+  <form class="review-admin-filters" method="get" action="{{ url_for('admin.reviews_overview') }}">
+    <label>Restaurante<select name="restaurant"><option value="all">Todos</option>{% for restaurant in restaurants %}<option value="{{ restaurant.id }}" {% if restaurant_filter == restaurant.id|string %}selected{% endif %}>{{ restaurant.name }}</option>{% endfor %}</select></label>
+    <label>Situação<select name="status"><option value="all">Todas</option>{% for value in ['pending','published','hidden'] %}<option value="{{ value }}" {% if status_filter == value %}selected{% endif %}>{{ {'pending':'Pendente','published':'Publicada','hidden':'Ocultada'}[value] }}</option>{% endfor %}</select></label>
+    <label>Nota<select name="rating"><option value="all">Todas</option>{% for value in range(5, 0, -1) %}<option value="{{ value }}" {% if rating_filter == value|string %}selected{% endif %}>{{ value }} estrela(s)</option>{% endfor %}</select></label>
+    <button class="button secondary small" type="submit">Filtrar</button>
+  </form>
+  <div class="review-admin-list">{% for review in reviews %}<article class="review-admin-card"><div class="review-admin-heading"><div><strong>{{ review.restaurant.name }}</strong><span> · {{ review.product.name }}</span><span class="review-stars" aria-label="{{ review.rating }} de 5 estrelas">{{ '★' * review.rating }}</span></div><span class="review-admin-status review-admin-status-{{ review.status }}">{{ {'pending':'Pendente','published':'Publicada','hidden':'Ocultada'}[review.status] }}</span></div><p class="muted">{{ review.created_at.strftime('%d/%m/%Y %H:%M') }} · Nota {{ review.rating }}/5</p>{% if review.comment %}<blockquote>{{ review.comment }}</blockquote>{% else %}<p class="muted">Sem comentário.</p>{% endif %}</article>{% else %}<p class="muted">Nenhuma avaliação para os filtros selecionados.</p>{% endfor %}</div>
+  <p class="muted">São mostradas até 500 avaliações mais recentes.</p>
+</section>
+{% endblock %}
