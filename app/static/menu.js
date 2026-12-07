@@ -1,4 +1,4 @@
-(() => {
+﻿(() => {
   const config = window.menuConfig;
   const cart = [];
   const trackedProducts = new Set();
@@ -22,9 +22,14 @@
   let latestQuote = null;
   let quoteRequestId = 0;
   const formatMoney = (cents) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-  const cardFor = (item) => item.combo_id
-    ? document.querySelector(`[data-combo-id="${item.combo_id}"]`)
-    : document.querySelector(`[data-product-id="${item.product_id}"]`);
+  const cardFor = (item) => {
+  const selector = item.combo_id
+    ? `.add-product[data-combo-id="${item.combo_id}"]`
+    : `.add-product[data-product-id="${item.product_id}"]`;
+
+  const button = document.querySelector(selector);
+  return button ? button.closest(".product-card") : null;
+};
 
   function invalidateQuote() {
     quoteRequestId += 1;
@@ -391,3 +396,4 @@
   document.querySelector('[name="number"]').required = document.getElementById("fulfillment").value === "delivery";
   renderCart();
 })();
+
