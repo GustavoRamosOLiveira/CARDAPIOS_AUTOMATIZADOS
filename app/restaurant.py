@@ -192,12 +192,33 @@ def _get_product_image(restaurant_id, current_url=""):
     if image and image.filename:
         try:
             return upload_product_image(image, restaurant_id)
-        except Exception:
+
+        except Exception as error:
+            error_message = str(error)
+
+            # Evita registrar credenciais nos logs.
+            for key in (
+                "CLOUDINARY_API_SECRET",
+                "CLOUDINARY_API_KEY",
+                "CLOUDINARY_CLOUD_NAME",
+            ):
+                secret = current_app.config.get(key)
+                if secret:
+                    error_message = error_message.replace(
+                        str(secret), "[REDACTED]"
+                    )
+
             current_app.logger.error(
-                "Falha no upload de imagem do restaurante %s",
+                "Falha no upload do restaurante %s. Erro: %s: %s",
                 restaurant_id,
+                type(error).__name__,
+                error_message,
             )
-            abort(400, description="Não foi possível enviar a imagem.")
+
+            abort(
+                400,
+                description="Não foi possível enviar a imagem. Verifique o formato e tente novamente."
+            )
 
     image_url = request.form.get("image_url", "").strip()
 
