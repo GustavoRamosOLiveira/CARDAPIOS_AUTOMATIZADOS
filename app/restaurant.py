@@ -1,5 +1,6 @@
 import json
 import re
+from .cloudinary_service import upload_product_image
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from io import BytesIO
@@ -166,11 +167,44 @@ def _validate_image_url(value):
     value = value.strip()[:500]
     if not value:
         return ""
+
     parsed = urlparse(value)
-    if not ((parsed.scheme == "https" and parsed.netloc) or (not parsed.scheme and value.startswith("/") and not value.startswith("//"))):
-        abort(400, description="Use uma URL HTTPS ou caminho local para a imagem.")
+
+    if not (
+        (parsed.scheme == "https" and parsed.netloc)
+        or (
+            not parsed.scheme
+            and value.startswith("/")
+            and not value.startswith("//")
+        )
+    ):
+        abort(
+            400,
+            description="Use uma URL HTTPS ou caminho local para a imagem."
+        )
+
     return value
 
+
+def _get_product_image(restaurant_id, current_url=""):
+    image = request.files.get("image_file")
+
+    if image and image.filename:
+        try:
+            return upload_product_image(image, restaurant_id)
+        except Exception:
+            current_app.logger.error(
+                "Falha no upload de imagem do restaurante %s",
+                restaurant_id,
+            )
+            abort(400, description="Não foi possível enviar a imagem.")
+
+    image_url = request.form.get("image_url", "").strip()
+
+    if image_url:
+        return _validate_image_url(image_url)
+
+    return current_url
 
 def _annotate_menu_import_products(products):
     annotated = []
@@ -607,7 +641,8 @@ def create_product():
     product = Product(
         restaurant_id=restaurant.id, category_id=category.id, name=name,
         description=request.form.get("description", "").strip()[:500],
-        price_cents=price, image_url=_validate_image_url(request.form.get("image_url", "")),
+        price_cents=price,
+        image_url=_get_product_image(restaurant.id),
         sort_order=_next_sort_order(Product, restaurant.id, category.id),
     )
     db.session.add(product)
@@ -925,48 +960,96 @@ def delete_product(product_id):
 @require_restaurant
 def update_product(product_id):
     product = restaurant_record_or_404(Product, product_id)
+
     category_id = request.form.get("category_id", type=int)
+
     category = (
         restaurant_record_or_404(Category, category_id)
         if category_id else None
     )
+
     price = _cents("price")
     name = request.form.get("name", "").strip()
     active = request.form.get("is_active") == "yes"
+
     if (
         not category or not name or price is None or price <= 0
-        or (not category.is_active and (active or category.id != product.category_id))
+        or (
+            not category.is_active
+            and (active or category.id != product.category_id)
+        )
     ):
         abort(400)
+
     if len(name) > MAX_PRODUCT_NAME_LENGTH:
         abort(400)
+
     if active and not product.is_active:
         limit = current_user.restaurant.plan.product_limit
-        active_count = restaurant_query(Product).filter_by(is_active=True).count()
+        active_count = restaurant_query(
+            Product
+        ).filter_by(is_active=True).count()
+
         if limit is not None and active_count >= limit:
-            abort(403, description="O limite de produtos do plano foi atingido.")
+            abort(
+                403,
+                description="O limite de produtos do plano foi atingido."
+            )
+
     product.name = name
-    product.description = request.form.get("description", "").strip()[:500]
+    product.description = request.form.get(
+        "description", ""
+    ).strip()[:500]
+
     product.price_cents = price
+
     if product.category_id != category.id:
-        product.sort_order = _next_sort_order(Product, product.restaurant_id, category.id)
+        product.sort_order = _next_sort_order(
+            Product,
+            product.restaurant_id,
+            category.id
+        )
+
     product.category_id = category.id
-    product.image_url = _validate_image_url(request.form.get("image_url", ""))
     product.is_active = active
+
     if "is_available" in request.form:
-        product.is_available = request.form.get("is_available") == "yes"
+        product.is_available = (
+            request.form.get("is_available") == "yes"
+        )
+
     if has_feature(current_user.restaurant, "featured_products"):
-        product.is_featured = request.form.get("is_featured") == "yes"
+        product.is_featured = (
+            request.form.get("is_featured") == "yes"
+        )
+
     if has_feature(current_user.restaurant, "availability_schedule"):
         product.available_from = _datetime_field("available_from")
         product.available_until = _datetime_field("available_until")
-        if product.available_from and product.available_until and product.available_until <= product.available_from:
+
+        if (
+            product.available_from
+            and product.available_until
+            and product.available_until <= product.available_from
+        ):
             abort(400)
-    elif product.is_featured or product.available_from or product.available_until:
+
+    elif (
+        product.is_featured
+        or product.available_from
+        or product.available_until
+    ):
         product.is_featured = False
         product.available_from = None
         product.available_until = None
+
+    product.image_url = _get_product_image(
+        product.restaurant_id,
+        product.image_url,
+    )
+
     db.session.commit()
+
     flash("Produto atualizado.", "success")
     return redirect(url_for("restaurant.dashboard"))
 
