@@ -1,6 +1,5 @@
 import json
 import re
-import base64
 import io
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -112,31 +111,113 @@ def reset_landing_draft():
     return jsonify(ok=True, config=DEFAULT_LANDING_PAGE, message="Conteúdo padrão restaurado no rascunho.")
 
 
+
 @bp.post("/landing/imagem")
 @require_superadmin
 def upload_landing_image():
+    import os
+    import uuid
+
     upload = request.files.get("image")
+
     if not upload or not upload.filename:
         return jsonify(error="Selecione uma imagem."), 400
+
     raw = upload.stream.read(1_500_001)
+
     if not raw or len(raw) > 1_500_000:
-        return jsonify(error="A imagem deve ter no máximo 1,5 MB."), 400
+        return jsonify(
+            error="A imagem deve ter no máximo 1,5 MB."
+        ), 400
+
     try:
         from PIL import Image, ImageOps, UnidentifiedImageError
+
         Image.MAX_IMAGE_PIXELS = 20_000_000
+
         with Image.open(io.BytesIO(raw)) as source:
             if source.format not in {"JPEG", "PNG", "WEBP"}:
-                return jsonify(error="Envie uma imagem JPEG, PNG ou WebP."), 400
+                return jsonify(
+                    error="Envie uma imagem JPEG, PNG ou WebP."
+                ), 400
+
+            if source.width * source.height > 20_000_000:
+                return jsonify(
+                    error="A resolução da imagem é muito grande."
+                ), 400
+
+
             source.verify()
+
         with Image.open(io.BytesIO(raw)) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
             image.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+
             output = io.BytesIO()
-            image.save(output, format="JPEG", quality=84, optimize=True)
-    except (OSError, ValueError, Image.DecompressionBombError, UnidentifiedImageError):
-        return jsonify(error="Não foi possível validar essa imagem."), 400
-    encoded = base64.b64encode(output.getvalue()).decode("ascii")
-    return jsonify(image_url=f"data:image/jpeg;base64,{encoded}")
+            image.save(
+                output,
+                format="JPEG",
+                quality=84,
+                optimize=True,
+            )
+            output.seek(0)
+
+    except (
+        OSError,
+        ValueError,
+        Image.DecompressionBombError,
+        UnidentifiedImageError,
+    ):
+        return jsonify(
+            error="Não foi possível validar essa imagem."
+        ), 400
+
+    try:
+        import cloudinary
+        import cloudinary.uploader
+
+        cloud_name = os.environ.get("CLOUDINARY_CLOUD_NAME")
+        api_key = os.environ.get("CLOUDINARY_API_KEY")
+        api_secret = os.environ.get("CLOUDINARY_API_SECRET")
+
+        if not all((cloud_name, api_key, api_secret)):
+            current_app.logger.error(
+                "Credenciais do Cloudinary não configuradas."
+            )
+            return jsonify(
+                error="O serviço de imagens não está configurado."
+            ), 500
+
+        cloudinary.config(
+            cloud_name=cloud_name,
+            api_key=api_key,
+            api_secret=api_secret,
+            secure=True,
+        )
+
+        result = cloudinary.uploader.upload(
+            output,
+            folder="cardapios/landing",
+            public_id=uuid.uuid4().hex,
+            resource_type="image",
+            overwrite=False,
+        )
+
+        image_url = result.get("secure_url")
+
+        if not image_url:
+            raise RuntimeError("Cloudinary não retornou uma URL segura.")
+
+        return jsonify(image_url=image_url)
+
+    except Exception:
+        current_app.logger.exception(
+            "Falha no upload da imagem da landing page."
+        )
+
+        return jsonify(
+            error="Não foi possível enviar a imagem ao Cloudinary."
+        ), 500
 
 
 def _today_local():

@@ -37,3 +37,10 @@
 </div>
 <p class="muted">O acesso pago é liberado após confirmação do pagamento pelo Mercado Pago. Restaurantes também podem receber acesso cortesia administrativo.</p>
 {% endblock %}
+
+
+{% block scripts %}
+  {% if landing %}
+    <script src="{{ url_for('static', filename='landing-gallery.js') }}" defer></script>
+  {% endif %}
+{% endblock %}

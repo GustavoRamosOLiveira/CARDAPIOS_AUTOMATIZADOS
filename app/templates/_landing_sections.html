@@ -1,28 +1,152 @@
+
 {% set theme = landing.theme %}
 <div class="landing-customized landing-font-{{ theme.font }}{% if theme.shadow %} landing-has-shadow{% endif %}"
      style="--landing-primary:{{ theme.primary }};--landing-secondary:{{ theme.secondary }};--landing-accent:{{ theme.accent }};--landing-radius:{{ theme.radius }}px;--landing-space:{{ theme.section_spacing }}px">
+
   {% for section in landing.sections %}
   <section class="landing-block landing-{{ section.type }}" aria-label="{{ section.title }}">
+
     {% if section.type == 'hero' %}
+
       <div class="landing-hero-copy">
-        {% if section.eyebrow %}<p class="eyebrow">{{ section.eyebrow }}</p>{% endif %}
-        <h1>{{ section.title }}</h1><p>{{ section.body }}</p>
+        {% if section.eyebrow %}
+          <p class="eyebrow">{{ section.eyebrow }}</p>
+        {% endif %}
+
+        <h1>{{ section.title }}</h1>
+        <p>{{ section.body }}</p>
+
         <div class="home-actions">
-          {% if section.button_label %}<a class="button" href="{{ section.button_url }}">{{ section.button_label }}</a>{% endif %}
-          {% if section.secondary_label %}<a class="button secondary" href="{{ section.secondary_url }}">{{ section.secondary_label }}</a>{% endif %}
+          {% if section.button_label %}
+            <a class="button" href="{{ section.button_url }}">{{ section.button_label }}</a>
+          {% endif %}
+
+          {% if section.secondary_label %}
+            <a class="button secondary" href="{{ section.secondary_url }}">{{ section.secondary_label }}</a>
+          {% endif %}
         </div>
       </div>
-      {% if section.image_url %}<img class="landing-image landing-hero-image" src="{{ section.image_url }}" alt="Imagem de apresentação" loading="lazy">{% endif %}
-    {% else %}
-      {% if section.eyebrow %}<p class="eyebrow">{{ section.eyebrow }}</p>{% endif %}
-      <h2>{{ section.title }}</h2><p>{{ section.body }}</p>
-      {% if section.image_url %}<img class="landing-image" src="{{ section.image_url }}" alt="Imagem da seção {{ section.title }}" loading="lazy">{% endif %}
-      {% if 'items' in section and section['items'] %}<ul class="landing-items">{% for item in section['items'] %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}
-      {% if section.video_url and video_embed_url(section.video_url) %}
-        <div class="landing-video"><iframe src="{{ video_embed_url(section.video_url) }}" title="{{ section.title }}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div>
+
+      {% if section.image_url %}
+        <img class="landing-image landing-hero-image"
+             src="{{ section.image_url }}"
+             alt="Imagem de apresentação"
+             loading="lazy">
       {% endif %}
-      {% if section.button_label %}<a class="button" href="{{ section.button_url }}">{{ section.button_label }}</a>{% endif %}
+
+    {% else %}
+
+      {% if section.eyebrow %}
+        <p class="eyebrow">{{ section.eyebrow }}</p>
+      {% endif %}
+
+      <h2>{{ section.title }}</h2>
+      <p>{{ section.body }}</p>
+
+      {% if section.type == 'gallery' %}
+
+        {% set gallery_images = section.images|default([], true) %}
+        {% set gallery_interval = section.interval|default(5000, true) %}
+
+        {% if gallery_images %}
+
+          <div class="landing-gallery"
+               data-landing-gallery
+               data-interval="{{ gallery_interval }}">
+
+            <div class="landing-gallery-slides">
+
+              {% for image_url in gallery_images %}
+                <img
+                  class="landing-image landing-gallery-image"
+                  src="{{ image_url }}"
+                  alt="{{ section.title }} - imagem {{ loop.index }}"
+                  loading="{{ 'eager' if loop.first else 'lazy' }}"
+                  {% if not loop.first %}hidden{% endif %}>
+              {% endfor %}
+
+            </div>
+
+            {% if gallery_images|length > 1 %}
+              <div class="landing-gallery-controls">
+
+                <button
+                  type="button"
+                  class="button secondary small"
+                  data-gallery-prev
+                  aria-label="Imagem anterior">
+                  ←
+                </button>
+
+                <span
+                  class="landing-gallery-counter"
+                  data-gallery-counter
+                  aria-live="polite">
+                  1 / {{ gallery_images|length }}
+                </span>
+
+                <button
+                  type="button"
+                  class="button secondary small"
+                  data-gallery-next
+                  aria-label="Próxima imagem">
+                  →
+                </button>
+
+              </div>
+            {% endif %}
+
+          </div>
+
+        {% elif section.image_url %}
+
+          <img
+            class="landing-image"
+            src="{{ section.image_url }}"
+            alt="Imagem da seção {{ section.title }}"
+            loading="lazy">
+
+        {% endif %}
+
+      {% elif section.image_url %}
+
+        <img
+          class="landing-image"
+          src="{{ section.image_url }}"
+          alt="Imagem da seção {{ section.title }}"
+          loading="lazy">
+
+      {% endif %}
+
+      {% if 'items' in section and section['items'] %}
+        <ul class="landing-items">
+          {% for item in section['items'] %}
+            <li>{{ item }}</li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+
+      {% if section.video_url and video_embed_url(section.video_url) %}
+        <div class="landing-video">
+          <iframe
+    src="{{ video_embed_url(section.video_url) }}"
+    title="{{ section.title }}"
+    loading="lazy"
+    referrerpolicy="strict-origin-when-cross-origin"
+    sandbox="allow-scripts allow-same-origin allow-presentation"
+    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+    allowfullscreen>
+          </iframe>
+        </div>
+      {% endif %}
+
+      {% if section.button_label %}
+        <a class="button" href="{{ section.button_url }}">{{ section.button_label }}</a>
+      {% endif %}
+
     {% endif %}
+
   </section>
   {% endfor %}
+
 </div>
